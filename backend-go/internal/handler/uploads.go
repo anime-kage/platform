@@ -87,7 +87,7 @@ func (h *Handler) presignVideoUpload(w http.ResponseWriter, r *http.Request) {
 			got = "(no extension)"
 		}
 		httpx.Error(w, http.StatusBadRequest, fmt.Sprintf(
-			"Fișierul trebuie să fie .mp4, .webm, .mkv sau .m4v — acesta este %s. "+
+			"Fișierul trebuie să fie .mp4, .webm, .mkv sau .m4v, acesta este %s. "+
 				"În Windows, extensiile sunt ascunse implicit: File Explorer → View → "+
 				"Show → File name extensions.", got))
 		return
@@ -100,7 +100,7 @@ func (h *Handler) presignVideoUpload(w http.ResponseWriter, r *http.Request) {
 	if used, limit, _, ok := h.releaseQuota(r); !ok {
 		httpx.Error(w, http.StatusConflict, fmt.Sprintf(
 			"Ai %d din %d episoade neterminate. Așteaptă să fie verificat și publicat unul "+
-				"înainte de a urca altul — spațiul de lucru de pe server e limitat.", used, limit))
+				"înainte de a urca altul: spațiul de lucru de pe server e limitat.", used, limit))
 		return
 	}
 

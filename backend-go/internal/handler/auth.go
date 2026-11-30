@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -10,7 +11,26 @@ import (
 	"animekage/backend/internal/middleware"
 	"animekage/backend/internal/model"
 	"animekage/backend/internal/repo"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 )
+
+// registerRefused counts refused sign-ups by cause. Every refusal is a 400, so
+// the request metrics alone cannot tell "invite code does not exist" (a bot or
+// site problem worth a look) from "email already has an account" (normal).
+var registerRefused = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "animekage_register_refused_total",
+	Help: "Refused registrations by reason.",
+}, []string{"reason"})
+
+// refuseRegister answers a refused sign-up and records why. Only the reason is
+// logged: never the email, username, password or invite code.
+func refuseRegister(w http.ResponseWriter, reason, msg string) {
+	registerRefused.WithLabelValues(reason).Inc()
+	slog.Info("register refused", "reason", reason)
+	httpx.Error(w, http.StatusBadRequest, msg)
+}
 
 // POST /api/auth/register
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
@@ -21,7 +41,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 		InviteCode string `json:"inviteCode"`
 	}
 	if err := httpx.Decode(r, &body); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "Invalid input data")
+		refuseRegister(w, "bad_request", "Date invalide. Verifică formularul și încearcă din nou.")
 		return
 	}
 	// Normalised on the way in so the address is stored in one canonical form
@@ -31,7 +51,12 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	email := strings.ToLower(strings.TrimSpace(body.Email))
 
 	if err := auth.ValidateRegister(body.Username, email, body.Password); err != nil {
-		httpx.Error(w, http.StatusBadRequest, err.Error())
+		reason := "invalid"
+		var fe *auth.FieldError
+		if errors.As(err, &fe) {
+			reason = fe.Field + "_invalid"
+		}
+		refuseRegister(w, reason, err.Error())
 		return
 	}
 
@@ -39,7 +64,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	// should be told their invitation is invalid.
 	inviteCode := strings.ToUpper(strings.TrimSpace(body.InviteCode))
 	if h.cfg.InviteOnly && inviteCode == "" {
-		httpx.Error(w, http.StatusBadRequest, "Ai nevoie de un cod de invitație — cere unul pe Discord cu /invitatie")
+		refuseRegister(w, "invite_missing", "Ai nevoie de un cod de invitație. Cere unul pe Discord cu /invitatie.")
 		return
 	}
 
@@ -47,14 +72,14 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, "register", err)
 		return
 	} else if taken {
-		httpx.Error(w, http.StatusBadRequest, "User with this email already exists")
+		refuseRegister(w, "email_taken", "Există deja un cont cu acest email.")
 		return
 	}
 	if taken, err := h.repo.UsernameTaken(r.Context(), body.Username); err != nil {
 		httpx.Internal(w, "register", err)
 		return
 	} else if taken {
-		httpx.Error(w, http.StatusBadRequest, "Username is already taken")
+		refuseRegister(w, "username_taken", "Numele de utilizator e deja folosit. Alege altul.")
 		return
 	}
 
@@ -74,16 +99,16 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		switch {
 		case errors.Is(err, repo.ErrInviteUnknown):
-			httpx.Error(w, http.StatusBadRequest, "Codul de invitație nu există")
+			refuseRegister(w, "invite_unknown", "Codul de invitație nu există. Copiază-l exact cum l-ai primit pe Discord (de forma KAGE-XXXX-XX).")
 			return
 		case errors.Is(err, repo.ErrInviteUsed):
-			httpx.Error(w, http.StatusBadRequest, "Codul de invitație a fost deja folosit")
+			refuseRegister(w, "invite_used", "Codul de invitație a fost deja folosit. Cere altul pe Discord.")
 			return
 		case errors.Is(err, repo.ErrInviteExpired):
-			httpx.Error(w, http.StatusBadRequest, "Codul de invitație a expirat — cere altul pe Discord")
+			refuseRegister(w, "invite_expired", "Codul de invitație a expirat. Cere altul pe Discord.")
 			return
 		case repo.IsUniqueViolation(err): // raced a concurrent signup
-			httpx.Error(w, http.StatusBadRequest, "Username or email is already taken")
+			refuseRegister(w, "taken_race", "Numele de utilizator sau emailul e deja folosit.")
 			return
 		}
 		httpx.Internal(w, "register", err)
@@ -109,12 +134,12 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := httpx.Decode(r, &body); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "Invalid input data")
+		httpx.Error(w, http.StatusBadRequest, "Date invalide. Verifică formularul și încearcă din nou.")
 		return
 	}
 	// Addresses are stored lower-case, and the lookup is an exact match, so a
 	// phone keyboard capitalising the first letter turned a correct password
-	// into "Invalid email or password" -- the user typed the right thing, the
+	// into "Email sau parolă greșită." -- the user typed the right thing, the
 	// client changed it. Trimmed too, for addresses pasted with a space.
 	email := strings.ToLower(strings.TrimSpace(body.Email))
 
@@ -126,7 +151,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	userID, hash, err := h.repo.PasswordHashByEmail(r.Context(), email)
 	if err != nil || !auth.CheckPassword(body.Password, hash) {
 		// same message for unknown email and wrong password, like the old API
-		httpx.Error(w, http.StatusUnauthorized, "Invalid email or password")
+		httpx.Error(w, http.StatusUnauthorized, "Email sau parolă greșită.")
 		return
 	}
 
@@ -150,6 +175,12 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, "login", err)
 		return
 	}
+	// Bought themes, so signing in keeps the look a member paid for instead
+	// of falling back to the default until the next /api/auth/me.
+	if user.OwnedThemes, err = h.ownedThemes(r.Context(), user.ID); err != nil {
+		httpx.Internal(w, "login", err)
+		return
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"message": "Login successful",
 		"user":    user,
@@ -163,6 +194,10 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	user, err := h.repo.UserByID(r.Context(), claims.UserID)
 	if err != nil {
 		notFoundOr(w, err, "User not found", "fetch profile")
+		return
+	}
+	if user.OwnedThemes, err = h.ownedThemes(r.Context(), user.ID); err != nil {
+		httpx.Internal(w, "fetch themes", err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"user": user})

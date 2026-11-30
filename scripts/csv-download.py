@@ -16,6 +16,12 @@ earlier catalogue run filed 18,946 of them before anyone noticed.
 
     csv-download.py --csv naruto_shippuuden_mp4upload.csv --slug naruto-shippuuden
     csv-download.py --csv ... --slug ... --limit 3        # proba
+    csv-download.py --csv castlevania.csv --slug-col Slug --prefer moly,sendvid,mp4upload
+
+With --prefer, a CSV that lists several hosts per episode (a Provider column)
+is tried host by host in that order until one download passes the checks;
+hosts not named are ignored. Without it, the last URL listed per episode is
+the one fetched, as before.
 """
 import argparse, csv, json, os, random, re, subprocess, sys, time
 from pathlib import Path
@@ -62,6 +68,9 @@ def main():
     ap.add_argument('--slug-col', help='CSV column holding the slug per row')
     ap.add_argument('--url-col', default='Source URL')
     ap.add_argument('--ep-col', default='Episode')
+    ap.add_argument('--provider-col', default='Provider')
+    ap.add_argument('--prefer', default='',
+                    help='comma-separated hosts to try, in order (needs --provider-col)')
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--min-mb', type=float, default=20.0,
                     help='discard anything smaller; catches dead-link stubs')
@@ -85,6 +94,7 @@ def main():
     state_path = os.path.join(a.state, f'csvdl_{tag}.json')
     state = json.load(open(state_path)) if os.path.exists(state_path) else {'done': {}, 'failed': {}}
 
+    prefer = [p.strip().lower() for p in a.prefer.split(',') if p.strip()]
     rows = {}
     # utf-8-sig: the exported file carries a BOM, which otherwise becomes part
     # of the first column's name and hides it from DictReader.
@@ -93,7 +103,12 @@ def main():
             ep, url = (r.get(a.ep_col) or '').strip(), (r.get(a.url_col) or '').strip()
             slug = (r.get(a.slug_col) or '').strip() if a.slug_col else a.slug
             if slug and ep.isdigit() and url.startswith('http'):
-                rows[(slug, int(ep))] = url
+                if prefer:
+                    prov = (r.get(a.provider_col) or '').strip().lower()
+                    if prov in prefer:
+                        rows.setdefault((slug, int(ep)), []).append((prefer.index(prov), prov, url))
+                else:
+                    rows[(slug, int(ep))] = [(0, '', url)]
     if not rows:
         sys.exit(f"nicio linie utila in {a.csv} (coloane {a.ep_col!r} / {a.url_col!r})")
 
@@ -132,38 +147,44 @@ def main():
         key = f"{slug}:{ep}"
         name = f"{slug}_ep{ep:03d}.mp4"
         out = os.path.join(a.work, name)
-        for stale in Path(a.work).glob(f"{slug}_ep{ep:03d}*"):
-            stale.unlink(missing_ok=True)
-
-        r = subprocess.run([yt, '--no-warnings', '--no-playlist', '-f', 'best',
-                            '-o', out, rows[(slug, ep)]], capture_output=True, text=True)
-        if r.returncode != 0 or not os.path.exists(out):
-            err = (r.stderr or r.stdout).strip().splitlines()
-            state['failed'][key] = (err[-1] if err else 'necunoscut')[:200]
-            print(f"  [{n}/{len(todo)}] {slug[:22]:<22} ep{ep:>4}: descarcare esuata", flush=True)
-            bad += 1
-        else:
+        last_err, got = 'necunoscut', None
+        for _, prov, url in sorted(rows[(slug, ep)]):
+            for stale in Path(a.work).glob(f"{slug}_ep{ep:03d}*"):
+                stale.unlink(missing_ok=True)
+            r = subprocess.run([yt, '--no-warnings', '--no-playlist', '-f', 'best',
+                                '-o', out, url], capture_output=True, text=True)
+            if r.returncode != 0 or not os.path.exists(out):
+                err = (r.stderr or r.stdout).strip().splitlines()
+                last_err = f"{prov or 'sursa'}: " + (err[-1] if err else 'necunoscut')[:180]
+                continue
             mb = os.path.getsize(out) / 1048576
             mins = probe_seconds(out) / 60
             if mb < a.min_mb or mins < a.min_minutes:
-                state['failed'][key] = f"prea mic/scurt: {mb:.1f} MB, {mins:.1f} min"
-                print(f"  [{n}/{len(todo)}] {slug[:22]:<22} ep{ep:>4}: RESPINS ({mb:.1f} MB, {mins:.1f} min)", flush=True)
+                last_err = f"{prov or 'sursa'}: prea mic/scurt: {mb:.1f} MB, {mins:.1f} min"
                 os.remove(out)
+                continue
+            got = (prov, mb, mins)
+            break
+
+        if not got:
+            state['failed'][key] = last_err
+            print(f"  [{n}/{len(todo)}] {slug[:22]:<22} ep{ep:>4}: esuat ({last_err[:80]})", flush=True)
+            bad += 1
+        else:
+            prov, mb, mins = got
+            # move, not copy: the local copy has no reason to survive, and
+            # rclone deletes it only once the upload verifiably succeeded.
+            m = subprocess.run(['rclone', 'move', out, f'hetzner:anime/{slug}/'],
+                               capture_output=True, text=True)
+            if m.returncode != 0:
+                state['failed'][key] = f"urcare pe box esuata: {m.stderr.strip()[:150]}"
+                print(f"  [{n}/{len(todo)}] {slug[:22]:<22} ep{ep:>4}: urcare esuata", flush=True)
                 bad += 1
             else:
-                # move, not copy: the local copy has no reason to survive, and
-                # rclone deletes it only once the upload verifiably succeeded.
-                m = subprocess.run(['rclone', 'move', out, f'hetzner:anime/{slug}/'],
-                                   capture_output=True, text=True)
-                if m.returncode != 0:
-                    state['failed'][key] = f"urcare pe box esuata: {m.stderr.strip()[:150]}"
-                    print(f"  [{n}/{len(todo)}] {slug[:22]:<22} ep{ep:>4}: urcare esuata", flush=True)
-                    bad += 1
-                else:
-                    state['done'][key] = {'mb': round(mb, 1), 'min': round(mins, 1)}
-                    state['failed'].pop(key, None)
-                    print(f"  [{n}/{len(todo)}] {slug[:22]:<22} ep{ep:>4} -> {mb:.0f} MB, {mins:.0f} min", flush=True)
-                    ok += 1
+                state['done'][key] = {'mb': round(mb, 1), 'min': round(mins, 1), 'host': prov}
+                state['failed'].pop(key, None)
+                print(f"  [{n}/{len(todo)}] {slug[:22]:<22} ep{ep:>4} -> {mb:.0f} MB, {mins:.0f} min ({prov or 'sursa'})", flush=True)
+                ok += 1
 
         json.dump(state, open(state_path, 'w'), indent=1)
         if n < len(todo):

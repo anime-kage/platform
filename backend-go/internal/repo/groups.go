@@ -47,6 +47,71 @@ type groupCandidate struct {
 // Traits are tried in a deliberate order. Studio and year are specific enough
 // to feel like a discovery; genre is broad and many series carry several, so it
 // fills in rather than leads.
+// hasTrait reports whether a candidate carries a group's defining fact.
+func hasTrait(c groupCandidate, kind, value string) bool {
+	switch kind {
+	case "studio":
+		for _, v := range c.Studios {
+			if v == value {
+				return true
+			}
+		}
+	case "genre":
+		for _, v := range c.Genres {
+			if v == value {
+				return true
+			}
+		}
+	case "year":
+		return c.Year != nil && strconv.Itoa(*c.Year) == value
+	}
+	return false
+}
+
+// boardIsFair rejects a board where a title outside a group still carries that
+// group's trait.
+//
+// This is the whole difficulty of the format. A board with a three-title Mystery
+// group and four more Mystery titles scattered through the rest cannot be
+// reasoned out: the player can only reach it by elimination once everything else
+// is solved. Measured over a week of generated boards, genres did this
+// constantly (four stray Mystery titles on one, four Comedy on another) while
+// studio and year almost never did, because a series has one of each and several
+// genres.
+// maxDecoys is how many stray titles a group may tolerate.
+//
+// Zero was too strict in practice. Genres are the only trait that strays at all
+// (a series has one studio and one year but several genres), so forbidding
+// strays outright forbade genre groups: across a week of boards, genres fell
+// from six days out of seven to one. One stray still leaves the group findable
+// by reasoning while allowing the variety back; four, which is what the
+// unbounded version produced, did not.
+const maxDecoys = 1
+
+func boardIsFair(sets []GroupSet, byID map[int]groupCandidate) bool {
+	for _, g := range sets {
+		mine := map[int]bool{}
+		for _, id := range g.AnimeIDs {
+			mine[id] = true
+		}
+		strays := 0
+		for _, other := range sets {
+			for _, id := range other.AnimeIDs {
+				if mine[id] {
+					continue
+				}
+				if hasTrait(byID[id], g.Kind, g.Value) {
+					strays++
+					if strays > maxDecoys {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
 func buildGroupSets(pool []groupCandidate, rnd *rand.Rand) ([]GroupSet, bool) {
 	type trait struct {
 		label   string
@@ -162,12 +227,27 @@ func (r *Repo) EnsureGroupsPuzzle(ctx context.Context, days int) (int, error) {
 		return 0, nil
 	}
 
+	byID := make(map[int]groupCandidate, len(pool))
+	for _, c := range pool {
+		byID[c.ID] = c
+	}
+
 	made := 0
 	rnd := rand.New(rand.NewSource(rand.Int63()))
 	for back := 0; back < days; back++ {
-		sets, ok := buildGroupSets(pool, rnd)
+		// Building is cheap and random, so retrying is a better way to reach a
+		// fair board than trying to construct one in a single pass: the
+		// contamination only becomes visible once all four groups are chosen.
+		var sets []GroupSet
+		ok := false
+		for attempt := 0; attempt < 200; attempt++ {
+			if cand, built := buildGroupSets(pool, rnd); built && boardIsFair(cand, byID) {
+				sets, ok = cand, true
+				break
+			}
+		}
 		if !ok {
-			continue // not enough disjoint traits today; the mode just sits out
+			continue // no fair board today; the mode sits out rather than ship a coin flip
 		}
 		payload, err := json.Marshal(sets)
 		if err != nil {
@@ -188,9 +268,11 @@ func (r *Repo) EnsureGroupsPuzzle(ctx context.Context, days int) (int, error) {
 
 // GroupTile is one card as the browser needs it.
 type GroupTile struct {
-	AnimeID int     `db:"id"    json:"animeId"`
-	Title   string  `db:"title" json:"title"`
-	Image   *string `db:"image_url" json:"image,omitempty"`
+	AnimeID  int     `db:"id"    json:"animeId"`
+	Title    string  `db:"title" json:"title"`
+	TitleEng *string `db:"title_english"  json:"titleEnglish,omitempty"`
+	TitleRo  *string `db:"title_romanian" json:"titleRomanian,omitempty"`
+	Image    *string `db:"image_url" json:"image,omitempty"`
 }
 
 // GroupTiles loads the sixteen cards of a board in one query.
@@ -200,7 +282,8 @@ func (r *Repo) GroupTiles(ctx context.Context, ids []int) ([]GroupTile, error) {
 		return rows, nil
 	}
 	err := pgxscan.Select(ctx, r.pool, &rows, `
-		SELECT id, title, image_url FROM anime WHERE id = ANY($1)`, ids)
+		SELECT id, title, title_english, title_romanian, image_url
+		  FROM anime WHERE id = ANY($1)`, ids)
 	return rows, err
 }
 

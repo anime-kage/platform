@@ -7,6 +7,7 @@ package repo
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/georgysavva/scany/v2/pgxscan"
@@ -16,8 +17,8 @@ import (
 )
 
 const releaseCols = `r.id, r.medium, r.anime_id, r.manga_id, r.proposed_title, r.episode_number,
-	r.chapter_number, r.uploader_id, r.reviewer_id,
-	r.assigned_verifier_id, r.state, r.staging_path, r.r2_key, r.review_notes, r.created_at, r.updated_at,
+	r.chapter_number, COALESCE(r.uploader_id, 0) AS uploader_id, r.reviewer_id,
+	r.assigned_verifier_id, r.state, r.staging_path, r.r2_key, r.review_notes, r.created_at, r.updated_at, r.auto,
 	a.title AS anime_title, a.image_url AS anime_image,
 	m.title AS manga_title, m.image_url AS manga_image, u.username AS uploader_name,
 	rev.username AS reviewer_name, av.username AS assigned_verifier_name,
@@ -29,7 +30,7 @@ const releaseCols = `r.id, r.medium, r.anime_id, r.manga_id, r.proposed_title, r
 const releaseFrom = ` FROM releases r
 	LEFT JOIN anime a ON a.id = r.anime_id
 	LEFT JOIN manga m ON m.id = r.manga_id
-	JOIN users u ON u.id = r.uploader_id
+	LEFT JOIN users u ON u.id = r.uploader_id -- NULL: automatic, not verified yet
 	LEFT JOIN users rev ON rev.id = r.reviewer_id
 	LEFT JOIN users av ON av.id = r.assigned_verifier_id`
 
@@ -42,7 +43,7 @@ type CreateReleaseInput struct {
 	ProposedTitle *string
 	EpisodeNumber *int
 	ChapterNumber *float64
-	UploaderID    int
+	UploaderID    int // 0: none yet (an automatic release)
 	VerifierID    *int
 }
 
@@ -55,14 +56,14 @@ func (r *Repo) CreateRelease(ctx context.Context, in CreateReleaseInput) (*model
 		WITH ins AS (
 			INSERT INTO releases (medium, anime_id, manga_id, proposed_title, episode_number,
 			                      chapter_number, uploader_id, assigned_verifier_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7,
+			VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, 0),
 			        coalesce($8, (SELECT last_verifier_id FROM users WHERE id = $7)))
 			RETURNING *
 		)
 		SELECT `+releaseCols+` FROM ins r
 		LEFT JOIN anime a ON a.id = r.anime_id
 		LEFT JOIN manga m ON m.id = r.manga_id
-		JOIN users u ON u.id = r.uploader_id
+		LEFT JOIN users u ON u.id = r.uploader_id
 		LEFT JOIN users rev ON rev.id = r.reviewer_id
 		LEFT JOIN users av ON av.id = r.assigned_verifier_id`,
 		in.Medium, in.AnimeID, in.MangaID, in.ProposedTitle, in.EpisodeNumber,
@@ -339,8 +340,9 @@ func (r *Repo) ChapterCredits(ctx context.Context, mangaID int, chapterNumber fl
 
 func (r *Repo) releaseCredits(ctx context.Context, where string, args ...any) (*model.ReleaseCredits, error) {
 	var row struct {
-		TID   int     `db:"t_id"`
-		TName string  `db:"t_name"`
+		RID   int     `db:"r_id"`
+		TID   *int    `db:"t_id"`
+		TName *string `db:"t_name"`
 		TAv   *string `db:"t_av"`
 		VID   *int    `db:"v_id"`
 		VName *string `db:"v_name"`
@@ -350,11 +352,11 @@ func (r *Repo) releaseCredits(ctx context.Context, where string, args ...any) (*
 		PAv   *string `db:"p_av"`
 	}
 	err := pgxscan.Get(ctx, r.pool, &row, `
-		SELECT tu.id AS t_id, tu.username AS t_name, tu.avatar_url AS t_av,
+		SELECT r.id AS r_id, tu.id AS t_id, tu.username AS t_name, tu.avatar_url AS t_av,
 		       vu.id AS v_id, vu.username AS v_name, vu.avatar_url AS v_av,
 		       pu.id AS p_id, pu.username AS p_name, pu.avatar_url AS p_av
 		FROM releases r
-		JOIN users tu ON tu.id = r.uploader_id
+		LEFT JOIN users tu ON tu.id = r.uploader_id
 		LEFT JOIN users vu ON vu.id = r.reviewer_id
 		LEFT JOIN users pu ON pu.id = r.published_by
 		WHERE r.state = 'published' AND `+where+`
@@ -365,8 +367,9 @@ func (r *Repo) releaseCredits(ctx context.Context, where string, args ...any) (*
 	if err != nil {
 		return nil, err
 	}
-	c := &model.ReleaseCredits{
-		Translator: &model.CommentUser{ID: row.TID, Username: row.TName, AvatarURL: row.TAv},
+	c := &model.ReleaseCredits{ReleaseID: row.RID}
+	if row.TID != nil {
+		c.Translator = &model.CommentUser{ID: *row.TID, Username: *row.TName, AvatarURL: row.TAv}
 	}
 	if row.VID != nil {
 		c.Verifier = &model.CommentUser{ID: *row.VID, Username: *row.VName, AvatarURL: row.VAv}
@@ -416,7 +419,7 @@ func (r *Repo) ReplaceEvents(ctx context.Context, releaseID int, events []EventI
 func (r *Repo) EventsByRelease(ctx context.Context, releaseID int) ([]model.SubtitleEvent, error) {
 	events := []model.SubtitleEvent{}
 	err := pgxscan.Select(ctx, r.pool, &events, `
-		SELECT id, release_id, idx, start_ms, end_ms, en_text, ro_text, edited
+		SELECT id, release_id, idx, start_ms, end_ms, en_text, ro_text, edited, position, align
 		FROM subtitle_events WHERE release_id = $1 ORDER BY idx`, releaseID)
 	return events, err
 }
@@ -439,7 +442,7 @@ func (r *Repo) AppendEvent(ctx context.Context, releaseID, startMs, endMs int, r
 		VALUES ($1,
 		        (SELECT COALESCE(MAX(idx), -1) + 1 FROM subtitle_events WHERE release_id = $1),
 		        $2, $3, '', $4, true)
-		RETURNING id, release_id, idx, start_ms, end_ms, en_text, ro_text, edited`,
+		RETURNING id, release_id, idx, start_ms, end_ms, en_text, ro_text, edited, position, align`,
 		releaseID, startMs, endMs, roText)
 	if err != nil {
 		return nil, err
@@ -459,6 +462,54 @@ func (r *Repo) UpdateEventRO(ctx context.Context, releaseID, idx int, roText str
 	}
 	return nil
 }
+
+// UpdateEventTiming sets one line's start and end, in milliseconds. The editor's
+// "start now" (the line begins at the video's current moment). Timing is not a
+// change to the translation, so the row's edited flag is left alone.
+func (r *Repo) UpdateEventTiming(ctx context.Context, releaseID, idx, startMs, endMs int) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE subtitle_events SET start_ms = $3, end_ms = $4
+		WHERE release_id = $1 AND idx = $2`, releaseID, idx, startMs, endMs)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// EventTiming is what a bulk edit reports back per line, so the editor shows
+// what was stored rather than what it asked for (a shift is clamped at zero).
+type EventTiming struct {
+	Idx      int    `db:"idx" json:"idx"`
+	StartMs  int    `db:"start_ms" json:"startMs"`
+	EndMs    int    `db:"end_ms" json:"endMs"`
+	Position string `db:"position" json:"position"`
+	Align    int    `db:"align" json:"align"`
+}
+
+// EditEvents changes a set of lines in one statement: shiftMs moves each line
+// (it keeps its duration), endShiftMs moves only the end (longer or shorter on
+// screen), align, when set, places them on screen (1-9). A line never starts
+// before 0 and never lasts under minEventMs, however far it is pushed.
+func (r *Repo) EditEvents(ctx context.Context, releaseID int, idxs []int, shiftMs, endShiftMs int, align *int) ([]EventTiming, error) {
+	out := []EventTiming{}
+	err := pgxscan.Select(ctx, r.pool, &out, `
+		UPDATE subtitle_events SET
+		  start_ms = GREATEST(0, start_ms + $3),
+		  end_ms   = GREATEST(GREATEST(0, start_ms + $3) + $6, end_ms + $3 + $4),
+		  align    = COALESCE($5, align),
+		  position = CASE WHEN COALESCE($5, align) >= 7 THEN 'top' ELSE 'bottom' END
+		WHERE release_id = $1 AND idx = ANY($2)
+		RETURNING idx, start_ms, end_ms, position, align`,
+		releaseID, idxs, shiftMs, endShiftMs, align, minEventMs)
+	return out, err
+}
+
+// minEventMs is the shortest a line can be made by EditEvents: a tenth of a
+// second still registers as a flash on screen, anything shorter is a mistake.
+const minEventMs = 100
 
 // FillEventRO writes machine translation into a row ONLY if its ro_text is
 // still empty — a human edit that landed while the model was
@@ -485,4 +536,61 @@ func (r *Repo) TranslatedEventCount(ctx context.Context, releaseID int) (transla
 		SELECT count(*) FILTER (WHERE ro_text <> ''), count(*)
 		FROM subtitle_events WHERE release_id = $1`, releaseID).Scan(&translated, &total)
 	return translated, total, err
+}
+
+// ClaimRelease credits an automatic release that has no translator yet to
+// userID: whoever verifies it is its translator. A release that already has one
+// is left alone.
+func (r *Repo) ClaimRelease(ctx context.Context, releaseID, userID int) error {
+	_, err := r.pool.Exec(ctx, `UPDATE releases SET uploader_id = $2 WHERE id = $1 AND uploader_id IS NULL`, releaseID, userID)
+	return err
+}
+
+// SetReleaseCredits rewrites who is credited on a release: translator,
+// verifier, publisher; nil removes that credit. The published subtitle the
+// release wrote carries the translator too, and follows. updated_at is left
+// alone: the credits query picks the latest release by it, and correcting a
+// credit must not reorder anything. ErrNotFound when there is no such release.
+func (r *Repo) SetReleaseCredits(ctx context.Context, releaseID int, translator, verifier, publisher *int) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE releases SET uploader_id = $2, reviewer_id = $3, published_by = $4
+		 WHERE id = $1`, releaseID, translator, verifier, publisher)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(ctx, `UPDATE subtitles SET translator_id = $2 WHERE source_sub = $1`,
+		"release:"+strconv.Itoa(releaseID), translator); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// UsersExist says whether every id names an account.
+func (r *Repo) UsersExist(ctx context.Context, ids []int) (bool, error) {
+	if len(ids) == 0 {
+		return true, nil
+	}
+	var n int
+	err := r.pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE id = ANY($1)`, ids).Scan(&n)
+	return n == len(uniqueInts(ids)), err
+}
+
+func uniqueInts(ids []int) []int {
+	seen := map[int]bool{}
+	out := ids[:0:0]
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }

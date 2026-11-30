@@ -224,11 +224,11 @@
     <span class="kicker">Vitrină</span>
     <p class="muted">
       Ce apare pe paginile publice. Un plasament gol se completează automat cu
-      titlurile cele mai bine notate — golește-l ca să revii la comportamentul
+      titlurile cele mai bine notate. Golește-l ca să revii la comportamentul
       automat.
     </p>
     <p class="muted">
-      Poți încărca o imagine proprie pentru fiecare plasament — blocurile sunt
+      Poți încărca o imagine proprie pentru fiecare plasament. Blocurile sunt
       late, iar o copertă verticală arată adesea prost în ele. Imaginea se
       aplică <strong>doar aici</strong>; coperta seriei rămâne neschimbată în
       catalog, în liste și pe pagina ei.
@@ -266,7 +266,7 @@
         </div>
 
         {#if chosen.length === 0}
-          <p class="empty">Nimic ales — pagina alege singură.</p>
+          <p class="empty">Nimic ales, pagina alege singură.</p>
         {:else}
           <ul class="chosen">
             {#each chosen as p, i (kindOf(p) + idOf(p))}
@@ -429,8 +429,8 @@
               <p class="muted">Se caută…</p>
             {:else if results.length === 0}
               <p class="muted">
-                Niciun titlu găsit. Titlurile trebuie să fie deja în catalog —
-                importă-le din <a href="/admin/catalog">Catalog</a>.
+                Niciun titlu găsit. Titlurile trebuie să fie deja în catalog.
+                Importă-le din <a href="/admin/catalog">Catalog</a>.
               </p>
             {:else}
               <ul class="results">

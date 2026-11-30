@@ -165,14 +165,27 @@ func (b *bot) maybeDrop(s *discordgo.Session) {
 		return
 	}
 
-	if !games.WithinDropHours(time.Now()) {
+	// Spacing measured against the last card that actually appeared, not
+	// against the schedule. A card nobody claims holds the channel until it
+	// expires the next day, so several of the day's scheduled times can pass
+	// while it sits there; without this guard they would all be delivered on
+	// consecutive ticks the moment it is claimed.
+	last, err := b.repo.LastDropAt(ctx, b.cfg.GachaChannelID)
+	if err != nil {
+		slog.Error("drop: last drop", "err", err)
 		return
 	}
+	if !last.IsZero() && time.Since(last) < games.DropMinGap {
+		return
+	}
+
 	today, err := b.repo.DropsToday(ctx, b.cfg.GachaChannelID)
-	if err != nil || today >= games.DropsPerDay {
+	if err != nil {
 		return
 	}
-	// Spread them out rather than firing the day's quota in the first hour.
+	// The day's schedule owns both questions now — how many cards today and at
+	// what times — so there is no separate quota or waking-hours check to keep
+	// in step with it. DropDue is false once the day is spent.
 	if !games.DropDue(time.Now(), today) {
 		return
 	}

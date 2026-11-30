@@ -166,7 +166,7 @@
               {#if dims}{dims.w}×{dims.h}px{/if}
               {#if tooBig}<span class="warn">prea mare (max 1024)</span>{/if}
               {#if tooSmall}<span class="warn">prea mică (min 16)</span>{/if}
-              {#if tooWide}<span class="warn">prea alungită — va apărea ca o dungă</span>{/if}
+              {#if tooWide}<span class="warn">prea alungită, va apărea ca o dungă</span>{/if}
             </span>
           </div>
         </div>

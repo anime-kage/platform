@@ -16,7 +16,7 @@ import (
 // already on the site — which is what decides if a card can link straight to
 // the player instead of only to the series page.
 const slotCols = `
-	s.id, s.anime_id, s.episode_number, s.scheduled_at, s.note,
+	s.id, s.anime_id, s.episode_number, s.scheduled_at, s.note, s.auto,
 	u.username AS created_by_name,
 	a.title, a.title_english, a.title_romanian, a.image_url,
 	EXISTS(
@@ -82,6 +82,7 @@ func (r *Repo) UpsertSlot(ctx context.Context, animeID, episode int, at time.Tim
 		SET scheduled_at = EXCLUDED.scheduled_at,
 		    note         = EXCLUDED.note,
 		    created_by   = EXCLUDED.created_by,
+		    auto         = false, -- set by hand now: the pipeline leaves it alone
 		    updated_at   = now()
 		RETURNING id`, animeID, episode, at, note, by).Scan(&id)
 	if err != nil {
@@ -94,7 +95,7 @@ func (r *Repo) UpsertSlot(ctx context.Context, animeID, episode int, at time.Tim
 func (r *Repo) UpdateSlot(ctx context.Context, id, episode int, at time.Time, note *string) (model.ScheduleSlot, error) {
 	res, err := r.pool.Exec(ctx, `
 		UPDATE schedule_slots
-		SET episode_number = $2, scheduled_at = $3, note = $4, updated_at = now()
+		SET episode_number = $2, scheduled_at = $3, note = $4, auto = false, updated_at = now()
 		WHERE id = $1`, id, episode, at, note)
 	if err != nil {
 		return model.ScheduleSlot{}, err

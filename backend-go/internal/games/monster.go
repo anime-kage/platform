@@ -14,16 +14,16 @@ import (
 // intent is that names and pictures get replaced with real ones later and the
 // only edit needed is in this table.
 type Monster struct {
-	Code   string
-	Name   string
-	Tier   string // shown on the card, so a player knows what they walked into
-	Weight int    // relative spawn chance
-	HP     int    // total damage the channel must deal together
-	XP     int    // split between everyone who landed a hit
-	Gold   int
-	Colour int
-	Art    string // under the site's static folder
-	Minutes int   // how long the channel has to bring it down
+	Code    string
+	Name    string
+	Tier    string // shown on the card, so a player knows what they walked into
+	Weight  int    // relative spawn chance
+	HP      int    // total damage the channel must deal together
+	XP      int    // split between everyone who landed a hit
+	Gold    int
+	Colour  int
+	Art     string // under the site's static folder
+	Minutes int    // how long the channel has to bring it down
 }
 
 // Three tiers. The weight lives on the monster rather than in a parallel slice:

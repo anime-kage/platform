@@ -287,9 +287,43 @@
       }
       if (stopped) return;
 
+      // After a drop (a deploy, a network blip) the stream only carries what is
+      // sent from then on, so anything posted in the gap stayed missing until a
+      // reload: 18 messages in one deploy test on 26 Sep. On reconnect, fetch
+      // the backlog again and fold it in.
+      let dropped = false;
+      const catchUp = async () => {
+        try {
+          const r = await api.getChatMessages();
+          if (stopped || !r.data.length) return;
+          const listed = new Set(r.data.map((m) => m.id));
+          const oldest = r.data[0].id;
+          const have = new Set(messages.map((m) => m.id));
+          // Inside the window the server returned, its list is the truth, so a
+          // message deleted during the gap goes too; older ones are kept as is.
+          messages = [
+            ...messages.filter((m) => m.id < oldest || listed.has(m.id)),
+            ...r.data.filter((m) => !have.has(m.id)),
+          ].sort((a, b) => a.id - b.id);
+          pinnedMsg = r.pinned ?? null;
+          viewers = r.viewers;
+        } catch {
+          /* the next reconnect tries again */
+        }
+      };
+
       es = new EventSource(api.chatStreamUrl());
-      es.onopen = () => (connected = true);
-      es.onerror = () => (connected = false); // EventSource retries by itself
+      es.onopen = () => {
+        connected = true;
+        if (dropped) {
+          dropped = false;
+          void catchUp();
+        }
+      };
+      es.onerror = () => {
+        connected = false; // EventSource retries by itself
+        dropped = true;
+      };
       es.addEventListener('message', (e) => {
         const m: ChatMessage = JSON.parse((e as MessageEvent).data);
         // the sender already appended it optimistically from the POST reply
@@ -491,7 +525,7 @@
         {#if loading}
           <p class="chat-note">Se încarcă…</p>
         {:else if messages.length === 0}
-          <p class="chat-note">Niciun mesaj încă. Zi ceva — chatul e al vostru.</p>
+          <p class="chat-note">Niciun mesaj încă. Zi ceva, chatul e al vostru.</p>
         {/if}
         {#each messages as m, i (m.id)}
           {@const badge = ROLE_BADGES[m.role]}
@@ -519,6 +553,9 @@
             <span class="time" title={fullStamp(m.createdAt)}>{hhmm(m.createdAt)}</span>
             {#if badge}
               <span class="badge" title={badge.title} style={`background:${badge.bg}`}>{badge.glyph}</span>
+            {/if}
+            {#if m.companion}
+              <img class="poke" src={`/companions/${m.companion}.webp`} alt="" title={m.companionName ?? 'Pokémon'} loading="lazy" />
             {/if}
             <button
               class="uname"
@@ -1018,6 +1055,10 @@
     /* keep the pill clear of the viewport edge and above the fold line */
     right: max(14px, env(safe-area-inset-right));
   }
+  /* phones with the tab bar open chat from its Chat tab instead */
+  @media (max-width: 640px) {
+    :global(html.has-tabbar) .chat-fab { display: none; }
+  }
   @media (max-width: 640px) {
     .chat-fab {
       top: auto; bottom: max(16px, env(safe-area-inset-bottom));
@@ -1025,4 +1066,6 @@
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
     }
   }
+  /* the sender's Pokémon, before the name: no bigger than a letter */
+  .poke { display: inline-block; width: 18px; height: 18px; object-fit: contain; vertical-align: -4px; margin-right: 2px; }
 </style>

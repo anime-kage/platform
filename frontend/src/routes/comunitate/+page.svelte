@@ -11,6 +11,7 @@
   import { nameHue } from '$lib/avatar';
   import type {
     CommunityMember,
+    CommunityComment,
     ActivityEvent,
     ForumThread,
     HallOfFame,
@@ -19,9 +20,10 @@
 
   let { data } = $props();
 
-  type Tab = 'recenzii' | 'activitate' | 'membri' | 'forum' | 'echipa' | 'panteon';
+  type Tab = 'recenzii' | 'comentarii' | 'activitate' | 'membri' | 'forum' | 'echipa' | 'panteon';
   const TABS: [Tab, string][] = [
     ['recenzii', 'Recenzii'],
+    ['comentarii', 'Comentarii'],
     ['activitate', 'Activitate'],
     ['membri', 'Membri'],
     ['forum', 'Forum'],
@@ -130,6 +132,43 @@
       activityLoaded = false;
     }
   }
+
+  // Comentarii tab: every comment on the site, newest first, a page at a time
+  let comments = $state<CommunityComment[]>([]);
+  let commentsLoaded = $state(false);
+  let commentsMore = $state(false);
+  let commentsBusy = $state(false);
+
+  async function loadComments(more = false) {
+    if (commentsBusy || (!more && commentsLoaded)) return;
+    commentsBusy = true;
+    commentsLoaded = true;
+    try {
+      const res = await api.getCommunityComments(more ? comments.length : 0);
+      // a comment posted between two pages shifts the offset by one; skip repeats
+      const seen = new Set(comments.map((c) => c.id));
+      comments = more ? [...comments, ...res.data.filter((c) => !seen.has(c.id))] : res.data;
+      commentsMore = res.hasMore;
+    } catch {
+      if (!more) commentsLoaded = false;
+      toast.error('Nu am putut încărca comentariile.');
+    } finally {
+      commentsBusy = false;
+    }
+  }
+
+  const COMMENT_KIND: Record<CommunityComment['kind'], string> = {
+    anime: 'Anime',
+    episode: 'Episod',
+    manga: 'Manga',
+    chapter: 'Capitol',
+    review: 'Recenzie',
+    announcement: 'Anunț'
+  };
+
+  $effect(() => {
+    if (tab === 'comentarii' && auth.isAuthenticated) loadComments();
+  });
 
   // members power both the Membri tab and the sidebar suggestions, so load
   // them up front rather than waiting for the tab to open
@@ -257,7 +296,7 @@
       <p class="kick">Comunitate</p>
       <h1>Activitatea comunității</h1>
     </div>
-    <span class="kicker sub">Recenzii, activitate, forum și echipa Anime-Kage</span>
+    <span class="kicker sub">Recenzii, comentarii, activitate, forum și echipa Anime-Kage</span>
   </header>
 
   <div class="tabs">
@@ -313,10 +352,47 @@
           </article>
         {/each}
 
+      {:else if tab === 'comentarii'}
+        {#if commentsLoaded && !commentsBusy && comments.length === 0}
+          <p class="none">Încă nu există comentarii. Scrie primul sub un episod, o recenzie sau un anunț.</p>
+        {/if}
+        {#each comments as c (c.id)}
+          <article class="review comment">
+            <a class="r-poster c-poster media-tone" href={c.link} style={c.imageUrl ? `background-image:url(${mediaUrl(c.imageUrl)})` : ''} aria-label={c.target}></a>
+            <div class="r-main">
+              <div class="r-head">
+                {#if c.user.avatarUrl}
+                  <a class="avatar sm" href={`/user/${c.user.username}`}><img src={api.resolveUrl(c.user.avatarUrl)} alt={c.user.username} /></a>
+                {:else}
+                  <a class="avatar sm monogram" href={`/user/${c.user.username}`} style={`--mg-hue:${nameHue(c.user.username)}`}>{c.user.username.charAt(0).toUpperCase()}</a>
+                {/if}
+                <a class="r-name plink" href={`/user/${c.user.username}`}>{c.user.username}</a>
+                <span class="r-date">{reltime(c.createdAt)}</span>
+              </div>
+              <p class="c-where">
+                {c.isReply ? 'a răspuns la' : 'a comentat la'}
+                <a href={c.link}>{c.target}{#if c.detail}<span class="c-detail">{` · ${c.detail}`}</span>{/if}</a>
+              </p>
+              <div class="c-text"><RichText text={c.content} /></div>
+              <div class="r-actions">
+                {#if c.likesCount}<span class="ra">▲ {c.likesCount}</span>{/if}
+                {#if c.repliesCount}<span class="ra">💬 {c.repliesCount} {c.repliesCount === 1 ? 'răspuns' : 'răspunsuri'}</span>{/if}
+                <a class="ra" href={c.link}>Vezi discuția →</a>
+                <span class="ra-kind">{COMMENT_KIND[c.kind]}</span>
+              </div>
+            </div>
+          </article>
+        {/each}
+        {#if commentsBusy}
+          <p class="none">Se încarcă…</p>
+        {:else if commentsMore}
+          <button class="c-more" onclick={() => loadComments(true)}>Încarcă mai multe</button>
+        {/if}
+
       {:else if tab === 'activitate'}
         <div class="friends-note">
           <span class="fn-ico" aria-hidden="true">👥</span>
-          <span>Vezi doar activitatea <strong>prietenilor</strong> — persoanele pe care le urmărești și care te urmăresc înapoi.</span>
+          <span>Vezi doar activitatea <strong>prietenilor</strong>: persoanele pe care le urmărești și care te urmăresc înapoi.</span>
         </div>
         {#if !auth.isAuthenticated}
           <p class="none">Autentifică-te ca să vezi activitatea prietenilor tăi.</p>
@@ -324,7 +400,7 @@
           <div class="empty">
             <span class="empty-ico" aria-hidden="true">👋</span>
             <p class="empty-title">Niciun prieten încă</p>
-            <p class="empty-sub">Prietenii sunt urmăririle reciproce. Urmărește membri din fila <button class="linklike" onclick={() => (tab = 'membri')}>Membri</button> — când te urmăresc și ei înapoi, activitatea lor apare aici.</p>
+            <p class="empty-sub">Prietenii sunt urmăririle reciproce. Urmărește membri din fila <button class="linklike" onclick={() => (tab = 'membri')}>Membri</button>. Când te urmăresc și ei înapoi, activitatea lor apare aici.</p>
           </div>
         {:else if activity.length === 0}
           <p class="none">Prietenii tăi n-au activitate recentă.</p>
@@ -700,6 +776,22 @@
     font-family: var(--font-mono); font-size: var(--fs-micro); text-transform: uppercase; letter-spacing: 0.05em;
     color: var(--text-faint); border: 1px solid var(--border-subtle); padding: 1px 7px; border-radius: 5px;
   }
+
+  /* ---- comments ---- */
+  .comment { padding: 18px 0; }
+  .c-poster { width: 44px; height: 64px; }
+  .c-where { margin: 8px 0 0; font-size: var(--fs-small); color: var(--text-muted); }
+  .c-where a { color: var(--text-primary); font-weight: var(--fw-semibold); }
+  .c-where a:hover { color: var(--accent); }
+  .c-detail { font-weight: normal; color: var(--text-muted); }
+  .c-text { margin-top: 10px; font-size: var(--fs-small); line-height: 1.6; color: var(--text-primary); overflow-wrap: anywhere; }
+  .c-more {
+    display: block; margin: 22px auto 0; padding: 8px 18px; border-radius: 8px; cursor: pointer;
+    background: none; border: 1px solid var(--border-default); color: var(--text-muted);
+    font-family: var(--font-mono); font-size: 0.75rem;
+  }
+  .c-more:hover { color: var(--accent); border-color: var(--accent); }
+  .c-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   /* ---- activity ---- */
   .friends-note {

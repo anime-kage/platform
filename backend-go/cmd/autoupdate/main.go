@@ -30,6 +30,7 @@ import (
 	"animekage/backend/internal/config"
 	"animekage/backend/internal/db"
 	"animekage/backend/internal/jikan"
+	"animekage/backend/internal/mal"
 	"animekage/backend/internal/repo"
 	"animekage/backend/internal/slug"
 )
@@ -62,12 +63,13 @@ func run() error {
 
 	r := repo.New(pool)
 	jk := jikan.NewClient()
+	src := &sources{mal: mal.NewClient(os.Getenv("MAL_CLIENT_ID")), jk: jk, al: anilist.NewClient()}
 
 	switch command {
 	case "episodes":
-		return updateEpisodes(ctx, r, jk)
+		return updateEpisodes(ctx, r, src)
 	case "refresh":
-		return refreshMetadata(ctx, r, jk)
+		return refreshMetadata(ctx, r, src)
 	case "seasonal":
 		return importSeasonal(ctx, r, jk)
 	case "banners":
@@ -86,10 +88,10 @@ func run() error {
 		// catalog is curated by hand now — a series enters when it is being
 		// translated, not because it happens to be airing. Run `autoupdate
 		// seasonal` explicitly if you ever want that behaviour back.
-		if err := updateEpisodes(ctx, r, jk); err != nil {
+		if err := updateEpisodes(ctx, r, src); err != nil {
 			return err
 		}
-		if err := refreshMetadata(ctx, r, jk); err != nil {
+		if err := refreshMetadata(ctx, r, src); err != nil {
 			return err
 		}
 		if err := fetchBanners(ctx, r); err != nil {
@@ -108,8 +110,62 @@ func run() error {
 	}
 }
 
+// sources are the three catalog APIs the nightly run asks, in order of trust.
+//
+// Jikan is a free mirror of MAL and is often down for weeks at a time; every
+// request then waits for its timeout, which is how a run that should take
+// minutes took over two hours. After jikanMaxFails failures in a row it is
+// skipped for the rest of the run, and MAL's own API (metadata) or AniList
+// (episode titles) answers instead.
+type sources struct {
+	mal *mal.Client
+	jk  *jikan.Client
+	al  *anilist.Client
+
+	jikanFails int
+}
+
+const jikanMaxFails = 2
+
+func (s *sources) jikanUp() bool { return s.jikanFails < jikanMaxFails }
+
+func (s *sources) jikanResult(err error) {
+	if err == nil {
+		s.jikanFails = 0
+		return
+	}
+	s.jikanFails++
+	if s.jikanFails == jikanMaxFails {
+		slog.Warn("jikan unreachable, skipped for the rest of this run", "err", err)
+	}
+}
+
+// episodes answers a series' episode list and whether it came from Jikan. Only
+// Jikan carries filler/recap marks and air dates; AniList has titles only.
+func (s *sources) episodes(a repo.AiringTitle) ([]jikan.EpisodeData, bool, error) {
+	var jkErr error
+	if s.jikanUp() {
+		eps, err := s.jk.AnimeEpisodes(*a.MalID)
+		s.jikanResult(err)
+		if err == nil && len(eps) > 0 {
+			return eps, true, nil
+		}
+		jkErr = err
+	}
+	titles, err := s.al.EpisodeTitlesByMal(*a.MalID)
+	if err != nil {
+		return nil, false, fmt.Errorf("jikan: %v, anilist: %w", jkErr, err)
+	}
+	eps, skipped := episodesFromAniList(titles, a.Episodes)
+	if skipped > 0 {
+		slog.Warn("anilist listed episodes past the series length, ignored",
+			"title", a.Title, "mal_episodes", *a.Episodes, "ignored", skipped)
+	}
+	return eps, false, nil
+}
+
 // updateEpisodes adds newly-aired episodes for every airing anime.
-func updateEpisodes(ctx context.Context, r *repo.Repo, jk *jikan.Client) error {
+func updateEpisodes(ctx context.Context, r *repo.Repo, src *sources) error {
 	airing, err := r.AiringAnime(ctx)
 	if err != nil {
 		return err
@@ -121,9 +177,9 @@ func updateEpisodes(ctx context.Context, r *repo.Repo, jk *jikan.Client) error {
 			slog.Warn("skipping, no MAL id", "title", a.Title)
 			continue
 		}
-		eps, err := jk.AnimeEpisodes(*a.MalID)
+		eps, fromJikan, err := src.episodes(a)
 		if err != nil {
-			slog.Error("jikan episodes failed", "title", a.Title, "err", err)
+			slog.Error("episodes failed", "title", a.Title, "err", err)
 			continue
 		}
 		existing, err := r.EpisodeNumbers(ctx, a.ID)
@@ -133,14 +189,19 @@ func updateEpisodes(ctx context.Context, r *repo.Repo, jk *jikan.Client) error {
 
 		added, filled := 0, 0
 		for _, ep := range eps {
+			// AniList has no filler/recap marks: nil leaves MAL's alone, where
+			// false would un-mark every filler episode MAL had identified.
+			var filler, recap *bool
+			if fromJikan {
+				filler, recap = &ep.Filler, &ep.Recap
+			}
 			if existing[ep.Number] {
 				// Backfill rather than skip. Existing rows used to be left
 				// untouched for ever, so an episode created before its title
 				// was known — or created by hand with the title box empty —
 				// stayed nameless permanently. This only fills gaps; a title
 				// someone typed is never overwritten (see FillEpisodeMeta).
-				// This path is always Jikan, so the flags are always real.
-				changed, err := r.FillEpisodeMeta(ctx, a.ID, ep.Number, ep.Title, ep.Aired, &ep.Filler, &ep.Recap)
+				changed, err := r.FillEpisodeMeta(ctx, a.ID, ep.Number, ep.Title, ep.Aired, filler, recap)
 				if err != nil {
 					slog.Error("fill episode meta failed", "title", a.Title, "episode", ep.Number, "err", err)
 					continue
@@ -156,8 +217,8 @@ func updateEpisodes(ctx context.Context, r *repo.Repo, jk *jikan.Client) error {
 			_, err := r.CreateEpisode(ctx, a.ID, ep.Number, repo.EpisodeInput{
 				Title:    ep.Title,
 				AirDate:  ep.Aired,
-				IsFiller: &ep.Filler,
-				IsRecap:  &ep.Recap,
+				IsFiller: filler,
+				IsRecap:  recap,
 			})
 			if err == repo.ErrExists {
 				continue
@@ -175,9 +236,13 @@ func updateEpisodes(ctx context.Context, r *repo.Repo, jk *jikan.Client) error {
 	return nil
 }
 
-// refreshMetadata re-syncs airing/upcoming anime from Jikan: status flips
+// refreshMetadata re-syncs airing/upcoming anime: status flips
 // (upcoming→airing→completed), score, episode totals, broadcast day/time.
-func refreshMetadata(ctx context.Context, r *repo.Repo, jk *jikan.Client) error {
+//
+// MAL's own API first (it needs MAL_CLIENT_ID), then Jikan, then AniList. An
+// AniList answer only moves the status: its synopsis and titles are not MAL's,
+// and MAL's are what the catalog shows.
+func refreshMetadata(ctx context.Context, r *repo.Repo, src *sources) error {
 	airing, err := r.AiringAnime(ctx)
 	if err != nil {
 		return err
@@ -188,9 +253,28 @@ func refreshMetadata(ctx context.Context, r *repo.Repo, jk *jikan.Client) error 
 		if a.MalID == nil {
 			continue
 		}
-		data, err := jk.AnimeByID(*a.MalID)
-		if err != nil {
-			slog.Error("jikan fetch failed", "title", a.Title, "err", err)
+		var data *jikan.AnimeData
+		var malErr, jkErr error
+		if src.mal.Configured() {
+			data, malErr = src.mal.AnimeByID(*a.MalID)
+		}
+		if data == nil && src.jikanUp() {
+			data, jkErr = src.jk.AnimeByID(*a.MalID)
+			src.jikanResult(jkErr)
+		}
+		if data == nil {
+			al, err := src.al.AnimeByMal(*a.MalID)
+			if err != nil {
+				slog.Error("metadata fetch failed", "title", a.Title, "mal", malErr, "jikan", jkErr, "anilist", err)
+				continue
+			}
+			if err := r.UpdateAnimeStatusFromAniList(ctx, a.ID, al.Status, al.Episodes); err != nil {
+				slog.Error("update failed", "title", a.Title, "err", err)
+				continue
+			}
+			if al.Status != a.Status {
+				slog.Info("status changed (anilist)", "title", a.Title, "from", a.Status, "to", al.Status)
+			}
 			continue
 		}
 		if _, err := r.UpdateAnimeFromJikan(ctx, a.ID, *data); err != nil {

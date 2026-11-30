@@ -29,7 +29,7 @@
   }
 </script>
 
-<button type="button" class="sp" class:compact title="Ascunde ca spoiler — ||text||" onclick={apply}>
+<button type="button" class="sp" class:compact title="Ascunde ca spoiler: ||text||" onclick={apply}>
   {compact ? '||' : '||spoiler||'}
 </button>
 

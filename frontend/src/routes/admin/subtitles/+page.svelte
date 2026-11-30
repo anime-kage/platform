@@ -89,7 +89,7 @@
     uploading = true;
     try {
       const r = await api.uploadEpisodeSubtitle(Number(epId), subFile, { language: upLang });
-      toast.success(`Subtitrare atașată — ${r.cues} replici.`);
+      toast.success(`Subtitrare atașată: ${r.cues} replici.`);
       subFile = null;
       // Clear the file input so the same filename can be picked again after a fix.
       const el = document.querySelector<HTMLInputElement>('.upl input[type=file]');
@@ -173,7 +173,7 @@
         <select bind:value={epId} onchange={loadSubs} disabled={loadingEps || episodes.length === 0}>
           <option value="" disabled selected>{loadingEps ? 'Se încarcă…' : 'Alege un episod…'}</option>
           {#each episodes as e (e.id)}
-            <option value={e.id}>Ep. {e.episodeNumber}{e.title ? ` — ${e.title}` : ''}</option>
+            <option value={e.id}>Ep. {e.episodeNumber}{e.title ? `: ${e.title}` : ''}</option>
           {/each}
         </select>
       </label>
@@ -211,7 +211,7 @@
         <form class="upl" onsubmit={upload}>
           <span class="kicker">Atașează o subtitrare</span>
           <p class="muted small">
-            .srt, .ass sau .vtt — se convertește în WebVTT la încărcare, pentru că
+            .srt, .ass sau .vtt. Se convertește în WebVTT la încărcare, pentru că
             playerul nu poate afișa altceva. Reîncărcarea aceleiași limbi
             înlocuiește pista existentă.
           </p>
@@ -232,8 +232,8 @@
           </div>
           <p class="muted small note">
             Se vede doar la sursele redate în playerul nostru. O sursă
-            <code>embed</code> (iframe) nu poate purta subtitrarea noastră —
-            same-origin.
+            <code>embed</code> (iframe) nu poate purta subtitrarea noastră
+            (same-origin).
           </p>
         </form>
       </div>

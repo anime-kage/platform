@@ -258,7 +258,7 @@
 
       <label class="field">
         <span class="lbl">Titlu</span>
-        <input bind:value={title} maxlength="160" placeholder="Frieren S2 — episodul 5 e disponibil" />
+        <input bind:value={title} maxlength="160" placeholder="Frieren S2: episodul 5 e disponibil" />
       </label>
 
       <div class="field">

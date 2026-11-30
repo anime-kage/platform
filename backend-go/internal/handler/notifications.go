@@ -13,8 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"animekage/backend/internal/httpx"
-	"animekage/backend/internal/model"
 	"animekage/backend/internal/middleware"
+	"animekage/backend/internal/model"
 )
 
 const notifListLimit = 40
@@ -116,7 +116,7 @@ func (h *Handler) notifyWatchers(ctx context.Context, animeID, epNum int, link s
 	if a, err := h.repo.AnimeByID(ctx, animeID); err == nil && a != nil && a.Title != "" {
 		title = a.Title
 	}
-	body := fmt.Sprintf("%s — episodul %d a fost publicat cu subtitrare RO.", title, epNum)
+	body := fmt.Sprintf("%s: episodul %d a fost publicat cu subtitrare RO.", title, epNum)
 	for _, uid := range ids {
 		h.notify(ctx, uid, "release", body, nil, &link)
 	}
@@ -150,4 +150,30 @@ func refreshActorText(items []model.Notification) {
 		link := "/user/" + *n.Actor
 		n.Link = &link
 	}
+}
+
+// DELETE /api/notifications/{id}: remove one notification from your inbox.
+func (h *Handler) deleteNotification(w http.ResponseWriter, r *http.Request) {
+	id, ok := httpx.IntParam(chi.URLParam(r, "id"))
+	if !ok {
+		httpx.Error(w, http.StatusBadRequest, "Invalid notification ID")
+		return
+	}
+	if err := h.repo.DeleteNotification(r.Context(), middleware.UserFrom(r).UserID, id); err != nil {
+		httpx.Internal(w, "delete notification", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// DELETE /api/notifications[?read=1]: empty your inbox, or only what you
+// have already read.
+func (h *Handler) deleteNotifications(w http.ResponseWriter, r *http.Request) {
+	onlyRead := r.URL.Query().Get("read") == "1"
+	n, err := h.repo.DeleteNotifications(r.Context(), middleware.UserFrom(r).UserID, onlyRead)
+	if err != nil {
+		httpx.Internal(w, "delete notifications", err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"deleted": n})
 }

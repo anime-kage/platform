@@ -84,6 +84,8 @@ func run() error {
 	// all four cores for ~13 minutes per episode, and the API shares them.
 	// Requeues anything a previous process left mid-encode.
 	h.StartHardsubWorker(ctx)
+	h.StartAutoWorker(ctx)
+	h.StartPresenceSweeper(ctx)
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
@@ -94,6 +96,7 @@ func run() error {
 		IdleTimeout:       2 * time.Minute,
 	}
 
+	srv.RegisterOnShutdown(h.CloseStreams)
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("anime-kage API listening", "port", cfg.Port)
@@ -107,7 +110,7 @@ func run() error {
 		return err
 	case <-ctx.Done():
 		slog.Info("shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
 	}

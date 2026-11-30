@@ -272,13 +272,18 @@ func (h *Handler) malSearchAnime(w http.ResponseWriter, r *http.Request) {
 			h.noteJikanDown()
 		}
 	}
+	// MAL's own search, before AniList: it returns MAL ids directly, so the
+	// import that follows needs no id translation at all.
+	if err != nil && h.mal.Configured() {
+		results, err = h.mal.SearchAnime(q, 8)
+	}
 	if err != nil {
 		// Jikan outage (MAL blocks their servers for days at a time) —
 		// AniList carries MAL ids, so the same flow works through it
 		results, err = h.anilist.SearchAnime(q, 8)
 	}
 	if err != nil {
-		httpx.Error(w, http.StatusBadGateway, "MyAnimeList (Jikan) nu răspunde momentan — încearcă din nou în câteva minute.")
+		httpx.Error(w, http.StatusBadGateway, "MyAnimeList (Jikan) nu răspunde momentan. Încearcă din nou în câteva minute.")
 		return
 	}
 	type hit struct {
@@ -317,7 +322,7 @@ func (h *Handler) malSearchManga(w http.ResponseWriter, r *http.Request) {
 		results, err = h.anilist.SearchManga(q, 8)
 	}
 	if err != nil {
-		httpx.Error(w, http.StatusBadGateway, "MyAnimeList (Jikan) nu răspunde momentan — încearcă din nou în câteva minute.")
+		httpx.Error(w, http.StatusBadGateway, "MyAnimeList (Jikan) nu răspunde momentan. Încearcă din nou în câteva minute.")
 		return
 	}
 	type hit struct {
@@ -350,27 +355,38 @@ func (h *Handler) importAnime(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// MyAnimeList's own API first: it is MAL itself, answers in a fraction of
+	// a second, and does not fail per entry. Jikan, an unofficial scraper of
+	// MAL, caches per entry and can 504 on a series the official API returns
+	// instantly; with its retries a cold entry took about a minute to fail,
+	// which is what made catalogue imports crawl (October 2026). Jikan is
+	// still asked when the official API is not configured or fails, then
+	// AniList. The one field only Jikan has, the trailer, is left for the
+	// nightly refresh.
 	var d *jikan.AnimeData
 	err := errJikanSkipped
-	if h.jikanUp() {
+	if h.mal.Configured() {
+		d, err = h.mal.AnimeByID(malID)
+	}
+	if err != nil && h.jikanUp() {
 		d, err = h.jikan.AnimeByID(malID)
 		if err != nil {
 			h.noteJikanDown()
 		}
 	}
 	if err != nil {
-		// same AniList fallback as mal-search — keeps imports working
-		// through Jikan outages (broadcast day arrives later via autoupdate)
+		// same AniList fallback as mal-search: keeps imports working
+		// through outages (broadcast day arrives later via autoupdate)
 		d, err = h.anilist.AnimeByMal(malID)
 	}
 	if err != nil {
-		httpx.Error(w, http.StatusBadGateway, "MyAnimeList (Jikan) nu răspunde momentan — încearcă din nou în câteva minute.")
+		httpx.Error(w, http.StatusBadGateway, "MyAnimeList nu răspunde momentan. Încearcă din nou în câteva minute.")
 		return
 	}
 	// guard against an empty payload (an outage can hand back a zero-value
 	// record with no error) — inserting it would pollute the catalog with junk
 	if d == nil || d.MalID == 0 || strings.TrimSpace(d.Title) == "" {
-		httpx.Error(w, http.StatusBadGateway, "Sursa a răspuns fără date pentru acest titlu — încearcă din nou în câteva minute.")
+		httpx.Error(w, http.StatusBadGateway, "Sursa a răspuns fără date pentru acest titlu. Încearcă din nou în câteva minute.")
 		return
 	}
 	a, err := h.repo.InsertAnime(r.Context(), *d)
@@ -826,11 +842,11 @@ func (h *Handler) importManga(w http.ResponseWriter, r *http.Request) {
 		d, err = h.anilist.MangaByMal(malID)
 	}
 	if err != nil {
-		httpx.Error(w, http.StatusBadGateway, "MyAnimeList (Jikan) nu răspunde momentan — încearcă din nou în câteva minute.")
+		httpx.Error(w, http.StatusBadGateway, "MyAnimeList (Jikan) nu răspunde momentan. Încearcă din nou în câteva minute.")
 		return
 	}
 	if d == nil || d.MalID == 0 || strings.TrimSpace(d.Title) == "" {
-		httpx.Error(w, http.StatusBadGateway, "Sursa a răspuns fără date pentru acest titlu — încearcă din nou în câteva minute.")
+		httpx.Error(w, http.StatusBadGateway, "Sursa a răspuns fără date pentru acest titlu. Încearcă din nou în câteva minute.")
 		return
 	}
 	m, err := h.repo.InsertManga(r.Context(), *d)

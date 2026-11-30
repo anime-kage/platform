@@ -1,6 +1,6 @@
 // Package aniskip is a minimal client for the AniSkip API (api.aniskip.com) —
 // community-sourced intro/outro timestamps keyed on MAL id + episode number.
-//: it backs our skip_marks table; hits are cached there so each
+// : it backs our skip_marks table; hits are cached there so each
 // episode asks AniSkip at most once.
 package aniskip
 

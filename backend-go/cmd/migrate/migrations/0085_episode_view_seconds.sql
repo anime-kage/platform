@@ -1,0 +1,12 @@
+-- How long a member kept an episode's page open and in view, in seconds.
+--
+-- A row in episode_views only says the page was opened. Opening an episode to
+-- check its sources, or clicking through a series looking for a spot, counted
+-- the same as watching it: a quarter of all views were followed by another
+-- within five minutes. The episode page now reports its visible time once a
+-- minute (handler/progress.go), so Wrapped can tell watching from passing
+-- through for embeds too, which report no playback position of their own.
+--
+-- A constant default is a catalogue-only change in Postgres 11+: no rewrite,
+-- and a backend that predates this column keeps inserting rows unchanged.
+ALTER TABLE episode_views ADD COLUMN seconds_on_page integer NOT NULL DEFAULT 0;

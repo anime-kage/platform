@@ -11,16 +11,16 @@ import (
 
 // Drop is a character waiting to be named.
 type Drop struct {
-	ID        int     `db:"id"`
-	MalCharID int     `db:"mal_char_id"`
-	ChannelID string  `db:"channel_id"`
-	MessageID *string `db:"message_id"`
-	Name      string  `db:"name"`
-	ImageURL  string  `db:"image_url"`
-	Favorites int     `db:"favorites"`
-	Series    *string `db:"series"`
+	ID        int       `db:"id"`
+	MalCharID int       `db:"mal_char_id"`
+	ChannelID string    `db:"channel_id"`
+	MessageID *string   `db:"message_id"`
+	Name      string    `db:"name"`
+	ImageURL  string    `db:"image_url"`
+	Favorites int       `db:"favorites"`
+	Series    *string   `db:"series"`
 	DropDate  time.Time `db:"drop_date"`
-	Guesses   int     `db:"guesses"`
+	Guesses   int       `db:"guesses"`
 }
 
 const dropCols = `d.id, d.mal_char_id, d.channel_id, d.message_id, d.drop_date, d.guesses,
@@ -151,6 +151,31 @@ func (r *Repo) DropsToday(ctx context.Context, channelID string) (int, error) {
 		`SELECT count(*) FROM game_drops WHERE channel_id = $1 AND drop_date = CURRENT_DATE`,
 		channelID).Scan(&n)
 	return n, err
+}
+
+// LastDropAt is the last moment the channel had card activity — a card
+// appearing or a card being claimed, whichever is later. Zero if never.
+//
+// The schedule says when cards are *meant* to appear; this says when something
+// actually happened, and the two come apart. An unclaimed card blocks the
+// channel until it expires the next day, so by the time somebody claims one,
+// several of the day's scheduled times can already be in the past.
+//
+// The claim has to count, not just the drop. Measuring from the drop alone
+// let a card that had sat for two hours be followed by the next one five
+// minutes after it was claimed (14 Sep: dropped 13:28, claimed 15:43, next card
+// 15:48) — the very "another card a few minutes after /ghicesc" this exists to
+// stop. The gap now runs from the claim.
+func (r *Repo) LastDropAt(ctx context.Context, channelID string) (time.Time, error) {
+	var at *time.Time
+	err := r.pool.QueryRow(ctx,
+		`SELECT greatest(max(dropped_at), max(claimed_at))
+		   FROM game_drops WHERE channel_id = $1`,
+		channelID).Scan(&at)
+	if err != nil || at == nil {
+		return time.Time{}, err
+	}
+	return *at, nil
 }
 
 // TryGuess claims the player's guess slot, or reports when they may try again.

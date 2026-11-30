@@ -73,7 +73,7 @@
     </div>
   {:else if isSelf}
     <p class="muted">
-      Încă nicio recenzie — scrie câteva rânduri la un titlu din
+      Încă nicio recenzie. Scrie câteva rânduri la un titlu din
       <a class="inline-link" href="/lista">watchlistul tău</a> și apare aici.
     </p>
   {:else}

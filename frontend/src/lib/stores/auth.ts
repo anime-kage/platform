@@ -1,11 +1,17 @@
 import { writable } from 'svelte/store';
+import { browser } from '$app/environment';
 import type { User } from '$shared/types';
 import { api } from '../api';
+import { toast } from './toast';
+import { syncOwnedThemes } from './theme';
 
 interface AuthState {
   user: User | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  /** The login ran out (rather than the user logging out): send them to the
+   *  login form and back, not to the landing page. */
+  expired?: boolean;
 }
 
 const initialState: AuthState = {
@@ -17,7 +23,7 @@ const initialState: AuthState = {
 function createAuthStore() {
   const { subscribe, set, update } = writable<AuthState>(initialState);
 
-  return {
+  const store = {
     subscribe,
     
     async init() {
@@ -52,11 +58,14 @@ function createAuthStore() {
       } catch (error) {
         console.error('Auth init error:', error);
         api.clearToken();
-        set({
+        // update, not set: an expiry reported while this was in flight must
+        // keep its flag, or the layout sends the member to the landing page.
+        update(state => ({
+          ...state,
           user: null,
           isAuthenticated: false,
           isLoading: false,
-        });
+        }));
       }
     },
 
@@ -134,6 +143,38 @@ function createAuthStore() {
       }
     },
   };
+
+  // One message per expiry, however many requests fail at the same moment.
+  let warned = false;
+  api.onSessionChange((reason) => {
+    if (reason === 'changed') {
+      // Another tab logged in, possibly as someone else: reload who we are.
+      warned = false;
+      void store.init();
+      return;
+    }
+    set({ user: null, isAuthenticated: false, isLoading: false, expired: reason === 'expired' });
+    if (reason === 'expired' && !warned) {
+      warned = true;
+      toast.quietErrors(5000);
+      toast.warning('Sesiunea a expirat. Autentifică-te din nou ca să continui.', 10000, {
+        label: 'Autentificare',
+        href: '/login'
+      });
+    }
+  });
+
+  return store;
 }
 
 export const authStore = createAuthStore();
+
+// Keep the theme button's bought themes in step with whoever is signed in. Only
+// once loading is over: during the first check the user is still null, and
+// syncing then would switch a paying member's theme off on every page load.
+// Browser only: on the server these stores are shared by every request.
+if (browser) {
+  authStore.subscribe((s) => {
+    if (!s.isLoading) syncOwnedThemes(s.user?.ownedThemes);
+  });
+}

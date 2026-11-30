@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { afterNavigate, replaceState } from '$app/navigation';
   import api from '$lib/api';
   import { authStore } from '$lib/stores/auth';
   import { toast } from '$lib/stores/toast';
   import { mediaUrl } from '$lib/media';
   import type { GameLeaderRow } from '$shared/types';
   import { genreRo, seasonRo, displayName } from '$lib/types';
-  import type { GameBoard, GamePuzzle, GameFaction } from '$shared/types';
+  import type { GameBoard, GamePuzzle, GameFaction, GameHiloState, ShopItem, CompanionCatalogue, HatchResult, CompanionRarity, Companion } from '$shared/types';
+  import { theme, setTheme, syncOwnedThemes, inSeason, type Theme } from '$lib/stores/theme';
+  import { refreshCompanion, buddyHidden, setBuddyHidden, activeCompanion as walkingCompanion } from '$lib/stores/companion';
 
   /**
    * The arcade.
@@ -20,19 +23,156 @@
   const TABS = [
     { code: 'title', label: 'Titlu', icon: '✎', game: true, ready: true },
     { code: 'poster', label: 'Poster', icon: '▧', game: true, ready: true },
-    { code: 'theme', label: 'Opening & Ending', icon: '♪', game: true, ready: true },
+    { code: 'theme', label: 'OP & ED', icon: '♪', game: true, ready: true },
     { code: 'character', label: 'Personaje', icon: '☻', game: true, ready: true },
     { code: 'groups', label: 'Grupe', icon: '◫', game: true, ready: true },
+    { code: 'hilo', label: 'Note', icon: '⇅', game: true, ready: true },
     { code: 'factions', label: 'Facțiuni', icon: '⚑', game: false, ready: true },
     { code: 'badges', label: 'Insigne', icon: '❖', game: false, ready: true },
-    { code: 'leaderboard', label: 'Clasament', icon: '≡', game: false, ready: true }
+    { code: 'leaderboard', label: 'Clasament', icon: '≡', game: false, ready: true },
+    { code: 'shop', label: 'Shop', icon: '✦', game: false, ready: true },
+    { code: 'companions', label: 'Pokémoni', icon: '◓', game: false, ready: true }
   ] as const;
+  // The row under the strip holds the games, and Facțiuni and Pokémoni at its
+  // far end. The
+  // other places (badges, leaderboard, shop) open from the strip, beside the
+  // number each belongs to: nine buttons in one row had stopped fitting a
+  // laptop screen, and the row needs room for the games still to come.
+  const ROW_TABS = TABS.filter((t) => t.game || t.code === 'factions' || t.code === 'companions');
 
   let board = $state<GameBoard | null>(null);
 
   /* Fetched when the tab is first opened, not with the board: the board is
      already the heaviest request in the arcade and most visits never open this. */
   let leaders = $state<GameLeaderRow[] | null>(null);
+
+  /* The shop. Loaded when it is first opened, like the leaderboard. A purchase
+     asks first (confirmBuy), because gold spent here does not come back. */
+  let shop = $state<ShopItem[] | null>(null);
+  let shopBusy = $state(false);
+  let confirmBuy = $state<ShopItem | null>(null);
+  async function loadShop() {
+    if (shopBusy) return;
+    shopBusy = true;
+    try {
+      shop = (await api.getShop()).data.items;
+    } catch {
+      toast.error('Nu am putut încărca shop-ul.');
+    } finally {
+      shopBusy = false;
+    }
+  }
+  /* Companions: Gen 1 Pokémon from a mystery egg. The egg is bought from the
+     shop and hatched on the spot; the collection is its own place. */
+  let comp = $state<CompanionCatalogue | null>(null);
+  let compBusy = $state(false);
+  let hatching = $state<'idle' | 'shaking' | 'open'>('idle');
+  let hatched = $state<HatchResult | null>(null);
+  const RARITY_LABEL: Record<CompanionRarity, string> = { comun: 'Comun', rar: 'Rar', epic: 'Epic', legendar: 'Legendar' };
+  // the official artwork, 320px WebP: sharp at the sizes it is shown at
+  const sprite = (id: number) => `/companions/${id}.webp`;
+  const activeCompanion = $derived(comp?.owned.find((c) => c.active) ?? null);
+  const ownedLine = (base: number) => comp?.owned.find((c) => c.line === base);
+  // The collection: a tab per generation, then rarest first, each tier in
+  // Pokédex order.
+  const TIERS: CompanionRarity[] = ['legendar', 'epic', 'rar', 'comun'];
+  const GEN_NAME: Record<number, string> = { 1: 'Kanto', 2: 'Johto', 3: 'Hoenn' };
+  let genTab = $state(1);
+  const gens = $derived(
+    [...new Set((comp?.lines ?? []).map((l) => l.gen))].sort().map((gen) => {
+      const lines = (comp?.lines ?? []).filter((l) => l.gen === gen);
+      return { gen, total: lines.length, owned: lines.filter((l) => ownedLine(l.base)).length };
+    })
+  );
+  const byTier = $derived(
+    TIERS.map((tier) => {
+      const lines = (comp?.lines ?? []).filter((l) => l.gen === genTab && l.rarity === tier).sort((a, b) => a.base - b.base);
+      return { tier, lines, owned: lines.filter((l) => ownedLine(l.base)).length };
+    })
+  );
+  async function loadCompanions() {
+    if (compBusy) return;
+    compBusy = true;
+    try {
+      comp = (await api.getCompanions()).data;
+    } catch {
+      toast.error('Nu am putut încărca companionii.');
+    } finally {
+      compBusy = false;
+    }
+  }
+  async function buyEgg() {
+    if (hatching === 'shaking') return;
+    hatching = 'shaking';
+    hatched = null;
+    try {
+      // the egg wobbles for at least this long, however fast the server is
+      const [res] = await Promise.all([api.hatchEgg(), new Promise((r) => setTimeout(r, 1700))]);
+      hatched = res.data;
+      hatching = 'open';
+      if (board) board.profile.gold = res.data.gold;
+      loadCompanions();
+      refreshCompanion(); // a first egg makes the one that walks on the site
+    } catch (e) {
+      hatching = 'idle';
+      toast.error((e as { error?: string })?.error ?? 'Oul nu s-a putut deschide.');
+    }
+  }
+  /* One Pokémon's card: care, evolution, the form on show. */
+  let cardLine = $state<number | null>(null);
+  const card = $derived(cardLine === null ? null : (comp?.owned.find((c) => c.line === cardLine) ?? null));
+  let cardBusy = $state(false);
+  let evolving = $state(false);
+  const MOOD_LABEL = { fericit: 'Fericit', bine: 'Bine', trist: 'Trist', odihna: 'Se odihnește' } as const;
+  function putCompanion(c: Companion) {
+    // the day's care is the member's, so it shows on every card at once
+    if (comp) comp.owned = comp.owned.map((o) => (o.line === c.line ? c : { ...o, fedToday: c.fedToday, pettedToday: c.pettedToday }));
+    if (c.active) walkingCompanion.set(c);
+  }
+  async function cardAction(run: () => Promise<{ data: Companion }>, after?: () => void) {
+    if (cardBusy) return;
+    cardBusy = true;
+    try {
+      putCompanion((await run()).data);
+      after?.();
+    } catch (e) {
+      toast.error((e as { error?: string })?.error ?? 'Nu a mers. Încearcă din nou.');
+    } finally {
+      cardBusy = false;
+    }
+  }
+  function evolve(line: number, to: number) {
+    // a flash, then the new form appears
+    evolving = true;
+    setTimeout(() => cardAction(() => api.evolveCompanion(line, to), () => setTimeout(() => (evolving = false), 700)), 900);
+  }
+
+  async function makeActive(line: number) {
+    try {
+      await api.setActiveCompanion(line);
+      if (comp) comp.owned = comp.owned.map((c) => ({ ...c, active: c.line === line }));
+      refreshCompanion();
+    } catch (e) {
+      toast.error((e as { error?: string })?.error ?? 'Nu am putut schimba companionul.');
+    }
+  }
+
+  async function buy(item: ShopItem) {
+    if (shopBusy) return;
+    shopBusy = true;
+    try {
+      const { data } = await api.buyShopItem(item.code);
+      if (board) board.profile.gold = data.gold;
+      shop = (shop ?? []).map((it) => (it.code === item.code ? { ...it, owned: true } : it));
+      syncOwnedThemes(data.ownedThemes);
+      toast.success(`${item.name} e a ta.`);
+    } catch (e) {
+      toast.error((e as { error?: string })?.error ?? 'Cumpărarea a eșuat.');
+    } finally {
+      shopBusy = false;
+      confirmBuy = null;
+    }
+  }
   let leadersBusy = $state(false);
   async function loadLeaders() {
     if (leaders || leadersBusy) return;
@@ -115,6 +255,21 @@
   let boxTimer: ReturnType<typeof setTimeout> | null = null;
   let charScore = $state<{ names: number; series: number; xp: number; gold: number } | null>(null);
 
+  /* An answer only counts once it is picked from the suggestions: the box keeps
+     whatever was typed, but only a picked one carries the id that is scored. A
+     typed "Violet Evergarden" that was never clicked looked answered and went
+     out empty (Marrryanx, 5 Oct). Matching typed text automatically was ruled
+     out, since characters go by several names and a typo would score wrong, so
+     the round is held back instead: those boxes are marked and the player
+     either picks them or sends anyway. */
+  let warnUnpicked = $state(false);
+  const unpicked = $derived(
+    slots.flatMap((s, i) => [
+      ...(s.charName.trim() && !s.charId ? [`${i}-name`] : []),
+      ...(s.animeTitle.trim() && !s.animeId ? [`${i}-show`] : [])
+    ])
+  );
+
   /* Sized in an effect, not from the template. Calling a state setter during
      render re-enters the render it was called from; an effect runs after it
      settles and only when the round actually changes.
@@ -141,6 +296,7 @@
     charScore = null;
     openBox = null;
     boxHits = [];
+    warnUnpicked = false;
     const n = p.chars?.length ?? 0;
     slots = n
       ? Array.from({ length: n }, () => ({ charId: 0, charName: '', animeId: 0, animeTitle: '' }))
@@ -172,9 +328,14 @@
     openBox = null; boxHits = [];
   }
 
-  async function submitChars() {
+  async function submitChars(force = false) {
     const p = current;
     if (!p || busy || p.scored) return;
+    if (unpicked.length && !force) {
+      warnUnpicked = true;
+      return;
+    }
+    warnUnpicked = false;
     busy = true;
     try {
       const res = await api.submitCharRound(
@@ -201,7 +362,8 @@
 
   function togglePlay() {
     if (!audioEl) return;
-    if (audioEl.paused) audioEl.play(); else audioEl.pause();
+    wantAudio = audioEl.paused;
+    if (audioEl.paused) audioEl.play().catch(() => {}); else audioEl.pause();
   }
   function seek(e: MouseEvent) {
     if (!audioEl || !dur) return;
@@ -219,6 +381,44 @@
 
   const auth = $derived($authStore);
   const isGame = $derived(TABS.find((t) => t.code === tab)?.game ?? false);
+
+  /* The endless run. Unlike every other mode there is no daily board, so this
+     loads on demand rather than arriving with the arcade payload. */
+  let hilo = $state<GameHiloState | null>(null);
+  let hiloBusy = $state(false);
+  let hiloReveal = $state<{ score: number; correct: boolean; xp: number; gold: number } | null>(null);
+
+  async function loadHilo() {
+    if (hilo) return;
+    try {
+      hilo = (await api.hiloRound()).data;
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Nu am putut încărca runda');
+    }
+  }
+
+  async function hiloAnswer(higher: boolean) {
+    if (hiloBusy || !hilo) return;
+    hiloBusy = true;
+    try {
+      const { data } = await api.hiloGuess(higher);
+      // Show the answer on the card the player just judged, then swap in the next
+      // pair. Replacing the board instantly would hide what the score actually was.
+      hiloReveal = { score: data.rightScore, correct: data.correct, xp: data.awardXp, gold: data.awardGold };
+      await new Promise((r) => setTimeout(r, 3000));
+      hilo = data.next;
+      hiloReveal = null;
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Nu am putut trimite răspunsul');
+    } finally {
+      hiloBusy = false;
+    }
+  }
+
+  $effect(() => {
+    if (tab === 'hilo') loadHilo();
+  });
+
   const inMode = $derived(board && isGame ? board.puzzles.filter((p) => p.mode === tab) : []);
   const current = $derived.by(() => {
     if (!inMode.length) return null;
@@ -229,12 +429,93 @@
     board?.factions.find((f) => f.code === board?.profile.faction) ?? null
   );
 
+  /* Songs play from AnimeThemes, with the same song on Anime Music Quiz's
+     servers as a backup. The server already lists whichever of the two is up
+     first; this is the fallback for when that check is wrong or out of date. An
+     outage can hang rather than fail, so nothing loaded after a few seconds
+     counts as a failure too.
+
+     The choice is remembered per round, by id. Answering reloads the round, and
+     the fresh copy must not send a playing clip back to a dead link: the first
+     version of this did, and the hint video restarted after every guess. A host
+     that failed is also remembered for the rest of the visit, so the next round
+     starts on the backup straight away. */
+  const SOURCE_TIMEOUT_MS = 4000;
+  let backupFor = $state<Record<string, true>>({}); // `${roundId}:audio` | `${roundId}:video`
+  let deadHosts = $state<Record<string, true>>({});
+  // Play was pressed: carry on once the backup has loaded, rather than making
+  // the player press it a second time.
+  let wantAudio = false;
+  let lastRound: number | null = null;
+
+  function hostOf(url?: string): string {
+    try { return url ? new URL(url).host : ''; } catch { return ''; }
+  }
+  function pickSource(kind: 'audio' | 'video', first?: string, alt?: string): string | undefined {
+    if (!current || !alt || alt === first) return first || alt;
+    const onBackup = backupFor[`${current.id}:${kind}`] || (first ? deadHosts[hostOf(first)] : true);
+    return onBackup ? alt : first;
+  }
+  const audioSrc = $derived(pickSource('audio', current?.audio, current?.audioAlt));
+  const videoSrc = $derived(pickSource('video', current?.video, current?.videoAlt));
+
+  function useBackup(kind: 'audio' | 'video') {
+    if (!current) return;
+    const first = kind === 'audio' ? current.audio : current.video;
+    const alt = kind === 'audio' ? current.audioAlt : current.videoAlt;
+    const key = `${current.id}:${kind}`;
+    if (!alt || alt === first || backupFor[key]) return;
+    backupFor = { ...backupFor, [key]: true };
+    const host = hostOf(first);
+    if (host) deadHosts = { ...deadHosts, [host]: true };
+    if (kind === 'audio') { cur = 0; dur = 0; } else { vidReady = false; vidLoad = 0; }
+  }
+
+  // A new round must not inherit the last one's pressed play.
+  $effect(() => {
+    const id = current?.id ?? null;
+    if (id !== lastRound) { lastRound = id; wantAudio = false; }
+  });
+  // Last resort for a first source that neither plays nor fails. Only armed
+  // while a clip is still on its first source and has somewhere to go.
+  $effect(() => {
+    if (!current?.audioAlt || !audioSrc || audioSrc !== current.audio) return;
+    const t = setTimeout(() => {
+      if ((audioEl?.readyState ?? 0) < 1) useBackup('audio');
+    }, SOURCE_TIMEOUT_MS);
+    return () => clearTimeout(t);
+  });
+  $effect(() => {
+    if (!current?.videoAlt || !videoSrc || videoSrc !== current.video) return;
+    const t = setTimeout(() => {
+      if ((vidEl?.readyState ?? 0) < 1) useBackup('video');
+    }, SOURCE_TIMEOUT_MS);
+    return () => clearTimeout(t);
+  });
+
   onMount(load);
+
+  /* /arcade?tab=shop (the profile menu's Shop and Pokémoni links) opens
+     straight onto that place. The parameter is then dropped from the address,
+     so the same link works again later from another tab, and a reload does not
+     pin the page to it. afterNavigate, not an effect: it runs once the router
+     is ready (replaceState threw on a fresh load from an effect) and only on
+     navigation, so picking a tab by hand is never undone. */
+  afterNavigate(({ to }) => {
+    const want = to?.url.searchParams.get('tab');
+    if (!to || !want) return;
+    if (TABS.some((t) => t.code === want && t.ready)) openPlace(want);
+    const url = new URL(to.url);
+    url.searchParams.delete('tab');
+    replaceState(url, {});
+  });
 
   async function load() {
     loading = true;
     try {
       board = (await api.getGameBoard()).data;
+      // in the background: the Pokémoni tab shows the active one
+      if (!comp) loadCompanions();
     } catch {
       toast.error('Nu am putut încărca arcade-ul.');
     } finally {
@@ -248,6 +529,13 @@
       const fresh = (await api.getGameBoard()).data;
       if (board) board = { ...board, profile: fresh.profile };
     } catch { /* what is on screen is still correct */ }
+  }
+
+  /* Open a place and stay there: for links into a place (the shop's link to the
+     collection, "Vezi colecția"), where pickTab's second-press-goes-back
+     behaviour sent someone already in the collection back to their game. */
+  function openPlace(code: string) {
+    if (tab !== code) pickTab(code, true);
   }
 
   function pickTab(code: string, ready: boolean) {
@@ -264,6 +552,8 @@
     if (meta?.game) lastGame = code;
     tab = code;
     if (code === 'leaderboard') loadLeaders();
+    if (code === 'shop') loadShop();
+    if (code === 'companions' || code === 'shop') loadCompanions();
     pickedDate = null;
     guess = '';
     suggestions = [];
@@ -324,7 +614,10 @@
 
   function titlesOf(p: GamePuzzle, ids: number[]) {
     return ids
-      .map((id) => (p.tiles ?? []).find((t) => t.animeId === id)?.title ?? '')
+      .map((id) => {
+        const t = (p.tiles ?? []).find((x) => x.animeId === id);
+        return t ? displayName(t) : '';
+      })
       .filter(Boolean)
       .join(' · ');
   }
@@ -481,6 +774,23 @@
     setTimeout(() => { img.src = `${base}?retry=${Date.now()}`; }, 500);
   }
 
+  /* A character portrait that will not load. The saved address can die when MAL
+     replaces the picture, so ask the server once per character: it checks the
+     address and, if it is really gone, finds and saves the current picture. The
+     img element is captured before the await, since currentTarget is gone after it. */
+  const portraitTried = new Set<number>();
+  async function portraitFailed(charId: number, e: Event) {
+    const img = e.currentTarget as HTMLImageElement;
+    if (portraitTried.has(charId)) return;
+    portraitTried.add(charId);
+    try {
+      const { data } = await api.repairCharacterImage(charId);
+      if (data.image && data.image !== img.getAttribute('src')) img.src = data.image;
+    } catch {
+      /* no replacement: the card stays blank, as before */
+    }
+  }
+
   const arrow = (dir?: string) => (dir === 'up' ? '↑' : dir === 'down' ? '↓' : '');
 
   /* The catalogue owns these labels (lib/types.ts). Using its helpers rather
@@ -515,11 +825,14 @@
         <span class="name">{board.profile.username}</span>
         <span class="rank">
           {#if faction}
-            {#if hasArt(`fac:${faction.code}`)}
-              <img class="fac-logo sm" data-faction={faction.code} src={`/arcade/factions/${faction.code}.png`} alt=""
-                   onerror={(e) => artFailed(`fac:${faction.code}`, e)} />
-            {:else}{faction.emoji}{/if}
-            {board.profile.rank}
+            <button type="button" class="rank-btn" class:active={tab === 'factions'}
+                    title="Facțiuni" onclick={() => pickTab('factions', true)}>
+              {#if hasArt(`fac:${faction.code}`)}
+                <img class="fac-logo sm" data-faction={faction.code} src={`/arcade/factions/${faction.code}.png`} alt=""
+                     onerror={(e) => artFailed(`fac:${faction.code}`, e)} />
+              {:else}{faction.emoji}{/if}
+              {board.profile.rank}
+            </button>
           {:else}
             <button type="button" class="no-fac" onclick={() => pickTab('factions', true)}>
               fără facțiune{#if (board.profile.pendingXp ?? 0) > 0}
@@ -557,6 +870,14 @@
         </span>
         <span class="s-lbl">gold</span>
       </div>
+      <button type="button" class="place shop" class:active={tab === 'shop'} onclick={() => pickTab('shop', true)}>
+        <!-- a little shopfront: striped awning over a window and door -->
+        <svg class="shop-ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 9.5 4.6 4h14.8L21 9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+          <path d="M3 9.5c0 1.4 1.1 2.5 2.5 2.5S8 10.9 8 9.5c0 1.4 1.1 2.5 2.5 2.5S13 10.9 13 9.5c0 1.4 1.1 2.5 2.5 2.5S18 10.9 18 9.5c0 1.4 1.1 2.5 1.5 2.5S21 10.9 21 9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+          <path d="M5 12.2V20h14v-7.8M10 20v-5h4v5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+        </svg>Shop
+      </button>
       <button
         type="button"
         class="chest"
@@ -577,9 +898,13 @@
         </span>
       </button>
 
-      <button type="button" class="stat as-btn" onclick={() => pickTab('badges', true)}>
+      <button type="button" class="stat as-btn" class:active={tab === 'badges'} title="Insigne"
+              onclick={() => pickTab('badges', true)}>
         <span class="s-num">{board.profile.badges.length}<em>/{board.badgeCatalogue.length}</em></span>
         <span class="s-lbl">insigne</span>
+      </button>
+      <button type="button" class="place" class:active={tab === 'leaderboard'} onclick={() => pickTab('leaderboard', true)}>
+        <span aria-hidden="true">≡</span>Clasament
       </button>
     </section>
 
@@ -596,7 +921,7 @@
             Ai strâns <strong>{factionPrompt} XP</strong>, dar încă nu ai o facțiune.
           </p>
           <p class="cw-streak">
-            Nu se pierde nimic — XP-ul te așteaptă și intră direct în facțiunea pe care o alegi.
+            Nu se pierde nimic. XP-ul te așteaptă și intră direct în facțiunea pe care o alegi.
           </p>
           <div class="cw-row">
             <button class="btn fill" onclick={() => { factionPrompt = null; pickTab('factions', true); }}>
@@ -631,20 +956,199 @@
       </div>
     {/if}
   
+    {#if hatching !== 'idle'}
+      <!-- An egg hatching: it wobbles while the server draws, then cracks open. -->
+      <div class="cw-backdrop" role="presentation"
+           onclick={(e) => { if (e.target === e.currentTarget && hatching === 'open') hatching = 'idle'; }}>
+        <div class="cw-box hatch" role="dialog" aria-modal="true" aria-label="Oul se deschide" tabindex="-1">
+          {#if hatching === 'shaking' || !hatched}
+            <svg class="egg-svg big shake" viewBox="0 0 80 100" aria-hidden="true">
+              <path class="egg-shell" d="M40 4C22 4 8 34 8 60c0 20 14 36 32 36s32-16 32-36C72 34 58 4 40 4Z" />
+              <circle class="egg-spot" cx="26" cy="40" r="7" /><circle class="egg-spot" cx="52" cy="58" r="9" /><circle class="egg-spot" cx="34" cy="76" r="5" />
+            </svg>
+            <p class="cw-line">Oul se mișcă…</p>
+          {:else}
+            <div class="hatch-pop">
+              <img class="hatch-sprite" src={sprite(hatched.species.id)} alt={hatched.species.name} />
+            </div>
+            <span class="rch r-{hatched.rarity}">{RARITY_LABEL[hatched.rarity]}</span>
+            <h3 class="cw-h">{hatched.species.name}!</h3>
+            {#if hatched.duplicate}
+              <p class="cw-line">Îl ai deja, așa că primești <strong>{hatched.refund} gold</strong> înapoi.</p>
+            {:else}
+              <p class="cw-line">E al tău. Îl găsești în colecție.</p>
+            {/if}
+            <div class="cw-row">
+              <button class="btn fill" disabled={(board?.profile.gold ?? 0) < (comp?.eggPrice ?? 500)} onclick={buyEgg}>Încă un ou</button>
+              <button class="btn" onclick={() => { hatching = 'idle'; openPlace('companions'); }}>Vezi colecția</button>
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if card}
+      <div class="cw-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget && !evolving) cardLine = null; }}>
+        <div class="cw-box pk-card" role="dialog" aria-modal="true" aria-label={card.shown.name} tabindex="-1">
+          <button class="pk-x" onclick={() => (cardLine = null)} aria-label="Închide">×</button>
+          <div class="pk-art" class:flash={evolving}>
+            <img class:sad={card.mood === 'trist'} src={sprite(card.shown.id)} alt={card.shown.name} />
+          </div>
+          <span class="rch r-{card.rarity}">{RARITY_LABEL[card.rarity]}</span>
+          <h3 class="cw-h">{card.shown.name}</h3>
+          <p class="pk-mood m-{card.mood}">{MOOD_LABEL[card.mood]}{card.mood === 'trist' ? ': nu l-ai mai îngrijit de câteva zile' : ''}</p>
+
+          {#if card.nextAt}
+            <div class="pk-care" aria-label={`Grijă ${card.care} din ${card.nextAt}`}>
+              <span class="pk-care-lbl">Grijă până la evoluție <b>{Math.min(card.care, card.nextAt)} / {card.nextAt}</b></span>
+              <span class="pk-bar"><span style={`width:${Math.min(100, (card.care / card.nextAt) * 100)}%`}></span></span>
+            </div>
+          {:else}
+            <p class="pk-final">Formă finală · grijă {card.care}</p>
+          {/if}
+
+          {#if card.active}
+            <div class="cw-row">
+              <button class="btn fill" disabled={cardBusy || card.fedToday} onclick={() => cardAction(() => api.careCompanion(card.line, 'feed'))}>
+                {card.fedToday ? 'Hrănit azi' : 'Hrănește'}
+              </button>
+              <button class="btn" disabled={cardBusy || card.pettedToday} onclick={() => cardAction(() => api.careCompanion(card.line, 'pet'))}>
+                {card.pettedToday ? 'Mângâiat azi' : 'Mângâie'}
+              </button>
+            </div>
+            <p class="pk-hint">Fiecare îți dă un punct de grijă, o dată pe zi. Mângâiatul merge și când dai click pe el pe site.</p>
+          {:else}
+            <p class="pk-hint">Doar Pokémonul activ poate fi hrănit și mângâiat, o dată pe zi. Fă-l activ pe acesta ca să crească el.</p>
+          {/if}
+
+          {#if card.evolveTo.length}
+            <div class="pk-evolve">
+              <span class="pk-sec">{card.evolveTo.length > 1 ? 'Alege în ce evoluează' : 'Gata de evoluție'}</span>
+              <div class="pk-choices">
+                {#each card.evolveTo as f (f.id)}
+                  <button class="pk-choice" disabled={cardBusy || evolving} onclick={() => evolve(card.line, f.id)}>
+                    <img src={sprite(f.id)} alt="" /><span>Evoluează în {f.name}</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if card.unlocked.length > 1}
+            <div class="pk-forms">
+              <span class="pk-sec">Formă afișată</span>
+              <div class="pk-choices">
+                {#each card.unlocked as f (f.id)}
+                  <button class="pk-form" class:on={card.shown.id === f.id} disabled={cardBusy} aria-pressed={card.shown.id === f.id}
+                          onclick={() => card.shown.id !== f.id && cardAction(() => api.showCompanionForm(card.line, f.id))}>
+                    <img src={sprite(f.id)} alt="" /><span>{f.name}</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if card.active}
+            <p class="cp-on">Activ: se plimbă pe site</p>
+          {:else}
+            <button class="btn ghost" onclick={() => makeActive(card.line)}>Fă-l activ</button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
     <!-- ══ tabs ═════════════════════════════════════════════════════════ -->
     <nav class="tabs" aria-label="Arcade">
-      {#each TABS as t (t.code)}
+      {#each ROW_TABS as t (t.code)}
         <button type="button" class="tab" class:active={tab === t.code} class:soon={!t.ready}
                 class:sep={t.code === 'factions'}
                 disabled={!t.ready} onclick={() => pickTab(t.code, t.ready)}>
-          <span class="t-ico" aria-hidden="true">{t.icon}</span>{t.label}
+          {#if t.code === 'companions' && activeCompanion}
+            <img class="t-sprite" src={sprite(activeCompanion.shown.id)} alt="" aria-hidden="true" />
+          {:else}
+            <span class="t-ico" aria-hidden="true">{t.icon}</span>
+          {/if}{t.label}
+          {#if t.code === 'companions' && $walkingCompanion && !$walkingCompanion.fedToday}
+            <span class="t-dot" title="Pokémonul tău nu a mâncat azi"></span>
+          {/if}
           {#if !t.ready}<span class="soon-tag">în curând</span>{/if}
         </button>
       {/each}
     </nav>
 
     <!-- ══ games ════════════════════════════════════════════════════════ -->
-    {#if isGame}
+    {#if tab === 'hilo'}
+      {#if hilo}
+        <section class="panel game hl">
+          <div class="hl-head">
+            <!-- Three stats with one shape: figure above, label below. They used to be
+                 written three different ways ("4 la rând", "Record 12", "60/60 gold
+                 azi"), which is why the row read as a sentence rather than as numbers. -->
+            <div class="hl-stat hl-stat-main">
+              <span class="hl-n">{hilo.streak}</span>
+              <span class="hl-l">la rând</span>
+            </div>
+            <div class="hl-side">
+              <div class="hl-stat">
+                <span class="hl-n">{hilo.best}</span>
+                <span class="hl-l">record</span>
+              </div>
+              <div class="hl-stat hl-stat-gold" class:full={hilo.earnedGold >= hilo.goldCap}>
+                <span class="hl-n">{hilo.earnedGold}<i>/{hilo.goldCap}</i>{#if hasArt('coin')}<img class="coin hl-coin" src="/arcade/aur.png" alt="gold" onerror={(e) => artFailed('coin', e)} />{:else}<i class="hl-unit">gold</i>{/if}</span>
+                <span class="hl-l">{hilo.earnedGold >= hilo.goldCap ? 'plafon atins' : 'azi'}</span>
+                <i class="hl-bar"><i style={`width:${Math.min(100, (hilo.earnedGold / hilo.goldCap) * 100)}%`}></i></i>
+              </div>
+            </div>
+          </div>
+
+
+          <p class="hl-q">Are <b>{displayName(hilo.right)}</b> nota mai mare sau mai mică?</p>
+
+          <div class="hl-pair">
+            <div class="hl-card">
+              {#if hilo.left.image}<img class="hl-img" src={hilo.left.image} alt="" />{/if}
+              <span class="hl-name">{displayName(hilo.left)}</span>
+              <span class="hl-score">{hilo.left.score?.toFixed(2)}</span>
+            </div>
+
+
+            <div class="hl-vs" aria-hidden="true">vs</div>
+
+            <div class="hl-card hl-target"
+                 class:hit={hiloReveal?.correct} class:miss={hiloReveal && !hiloReveal.correct}>
+              {#if hilo.right.image}<img class="hl-img" src={hilo.right.image} alt="" />{/if}
+              <span class="hl-name">{displayName(hilo.right)}</span>
+              {#if hiloReveal}
+                <span class="hl-score">{hiloReveal.score.toFixed(2)}</span>
+              {:else}
+                <span class="hl-score hl-hidden">?</span>
+              {/if}
+            </div>
+          </div>
+
+          {#if !hiloReveal}
+            <div class="hl-pick">
+              <button type="button" class="hl-btn up" disabled={hiloBusy}
+                      onclick={() => hiloAnswer(true)}>↑ mai mare</button>
+              <button type="button" class="hl-btn down" disabled={hiloBusy}
+                      onclick={() => hiloAnswer(false)}>↓ mai mică</button>
+            </div>
+          {/if}
+          {#if hiloReveal}
+            <p class="hl-msg" class:hit={hiloReveal.correct}>
+              <span class="hl-mark">{hiloReveal.correct ? '✓' : '✕'}</span>
+              {hiloReveal.correct
+                ? (hiloReveal.gold || hiloReveal.xp
+                    ? `+${hiloReveal.xp} XP · +${hiloReveal.gold} gold`
+                    : 'Corect')
+                : 'Jocul repornește de la zero.'}
+            </p>
+          {/if}
+        </section>
+      {:else}
+        <div class="panel skel">Se încarcă…</div>
+      {/if}
+    {:else if isGame}
       {#if current}
         {@const p = current}
         <section class="panel game">
@@ -684,7 +1188,7 @@
                         {#if t}
                           <span class="gr-mini-item">
                             {#if t.image}<img src={t.image} alt="" loading="lazy" />{/if}
-                            <em>{t.title}</em>
+                            <em>{displayName(t)}</em>
                           </span>
                         {/if}
                       {/each}
@@ -710,18 +1214,21 @@
                     {:else}
                       <span class="gr-img gr-noimg" aria-hidden="true">◫</span>
                     {/if}
-                    <span class="gr-name">{t.title}</span>
+                    <span class="gr-name">{displayName(t)}</span>
                   </button>
                 {/each}
               </div>
-              <div class="gr-bar">
-                <span class="gr-miss" class:last={(p.maxMistakes ?? 4) - p.mistakes === 1}
-                      role="img" aria-label={`${p.mistakes} din ${p.maxMistakes ?? 4} greșeli`}>
-                  <span class="gr-miss-lbl">Greșeli</span>
-                  {#each Array(p.maxMistakes ?? 4) as _, i}
-                    <i class="gr-pip" class:spent={i < p.mistakes}>{i < p.mistakes ? '✕' : '○'}</i>
-                  {/each}
-                </span>
+            {/if}
+            <!-- The mistakes stay after the round ends: how many it took is part of the result. -->
+            <div class="gr-bar">
+              <span class="gr-miss" class:last={!p.finished && (p.maxMistakes ?? 4) - p.mistakes === 1}
+                    role="img" aria-label={`${p.mistakes} din ${p.maxMistakes ?? 4} greșeli`}>
+                <span class="gr-miss-lbl">Greșeli</span>
+                {#each Array(p.maxMistakes ?? 4) as _, i}
+                  <i class="gr-pip" class:spent={i < p.mistakes}>{i < p.mistakes ? '✕' : '○'}</i>
+                {/each}
+              </span>
+              {#if !p.finished}
                 <span class="gr-count">{picked.length} din 3 alese</span>
                 <span class="gr-actions">
                   <button type="button" class="btn ghost" disabled={!picked.length || sendingGroup}
@@ -730,8 +1237,8 @@
                           disabled={picked.length !== 3 || sendingGroup}
                           onclick={() => sendGroup(p)}>Trimite</button>
                 </span>
-              </div>
-            {/if}
+              {/if}
+            </div>
           {:else if p.mode === 'character' && p.chars?.length}
             <p class="cr-help">
               <span>Cinci personaje. Scrie numele și seria, lasă gol ce nu știi.</span>
@@ -740,7 +1247,8 @@
             <div class="cr-grid">
               {#each p.chars as c, i (c.id)}
                 <div class="cr-card" class:done={p.scored}>
-                  <img class="cr-img" src={c.image} alt="" loading="lazy" />
+                  <img class="cr-img" src={c.image} alt="" loading="lazy"
+                       onerror={(e) => portraitFailed(c.id, e)} />
                   {#if p.scored}
                     <div class="cr-res">
                       <span class="cr-line" class:hit={c.gaveName}>
@@ -758,6 +1266,8 @@
                             type="text" placeholder={fld.ph} autocomplete="off" disabled={busy}
                             value={fld.f === 'name' ? slots[i]?.charName ?? '' : slots[i]?.animeTitle ?? ''}
                             class:locked={fld.f === 'name' ? slots[i]?.charId : slots[i]?.animeId}
+                            class:unpicked={warnUnpicked && unpicked.includes(`${i}-${fld.f}`)}
+                            aria-invalid={warnUnpicked && unpicked.includes(`${i}-${fld.f}`)}
                             oninput={(e) => boxInput(i, fld.f as 'name' | 'show', e.currentTarget.value)}
                           />
                           {#if openBox === `${i}-${fld.f}` && boxHits.length}
@@ -788,24 +1298,37 @@
                 </div>
               </div>
             {:else}
-              <button class="btn fill cr-send" onclick={submitChars} disabled={busy}>
+              {#if warnUnpicked && unpicked.length}
+                <div class="cr-warn" role="alert">
+                  <p>
+                    {unpicked.length === 1 ? 'Un răspuns scris nu e ales' : `${unpicked.length} răspunsuri scrise nu sunt alese`}
+                    din listă și nu s-ar puncta. Scrie din nou în căsuțele marcate și alege varianta din sugestii.
+                  </p>
+                  <button class="btn ghost" onclick={() => submitChars(true)} disabled={busy}>Trimite oricum</button>
+                </div>
+              {/if}
+              <button class="btn fill cr-send" onclick={() => submitChars()} disabled={busy}>
                 Trimite răspunsurile
               </button>
             {/if}
           {/if}
 
-          {#if p.mode === 'theme' && p.audio}
+          {#if p.mode === 'theme' && (p.audio || p.audioAlt)}
             <div class="theme-play">
               <!-- Audio only while guessing: a single frame of the video names
                    the series outright, so the picture is the paid clue. -->
               <audio
                 bind:this={audioEl}
-                src={p.audio}
+                src={audioSrc}
                 preload="metadata"
                 onplay={() => (playing = true)}
                 onpause={() => (playing = false)}
+                onerror={() => useBackup('audio')}
                 ontimeupdate={() => (cur = audioEl?.currentTime ?? 0)}
-                onloadedmetadata={() => (dur = audioEl?.duration ?? 0)}
+                onloadedmetadata={() => {
+                  dur = audioEl?.duration ?? 0;
+                  if (wantAudio && audioEl?.paused) audioEl.play().catch(() => {});
+                }}
               ><track kind="captions" /></audio>
 
               <div class="player">
@@ -821,7 +1344,7 @@
             </div>
           {/if}
 
-          {#if p.video}
+          {#if p.video || p.videoAlt}
             <div class="theme-video">
               <span class="h-lbl">Video {#if !vidReady && vidLoad > 0}· se încarcă {vidLoad}%{/if}</span>
               <!-- Blurred until the puzzle is over. Unblurred it is not a clue,
@@ -835,7 +1358,8 @@
                 bind:this={vidEl}
                 class="clip" class:clear={p.finished}
                 controls={p.finished}
-                preload="auto" src={p.video} playsinline
+                preload="auto" src={videoSrc} playsinline
+                onerror={() => useBackup('video')}
                 onprogress={onVidProgress}
                 onplay={() => (vidPlaying = true)}
                 onpause={() => (vidPlaying = false)}
@@ -918,7 +1442,7 @@
                   <strong>{p.mode === 'theme' ? 'Arată clipul video' : 'Arată descrierea seriei'}</strong>
                   <span class="ho-sub">
                   {#if busy && p.mode === 'theme'}se încarcă…
-                  {:else}Te ajută să ghicești — dar câștigi cu 25% mai puțin XP{/if}
+                  {:else}Te ajută să ghicești, dar câștigi cu 25% mai puțin XP{/if}
                 </span>
                 </span>
               </button>
@@ -995,7 +1519,7 @@
     {:else if tab === 'factions'}
       <section class="panel">
         <h2 class="sec-h">Facțiuni</h2>
-        <p class="note">Poți schimba oricând. Fiecare facțiune își ține propriul progres —
+        <p class="note">Poți schimba oricând. Fiecare facțiune își ține propriul progres:
           dacă te întorci, îți găsești rangul neatins. Goldul este comun.</p>
         <ul class="fac-grid">
           {#each board.factions as f (f.code)}
@@ -1078,12 +1602,158 @@
       </section>
 
     <!-- ══ badges ═══════════════════════════════════════════════════════ -->
+    {:else if tab === 'shop'}
+      <section class="panel">
+        <h2 class="sec-h">Shop</h2>
+        <p class="note">Teme pentru tot site-ul, plătite cu gold. Odată cumpărată, o tema e a ta pentru totdeauna.</p>
+        {#if !shop}
+          <p class="note">{shopBusy ? 'Se încarcă…' : 'Shop-ul nu s-a putut încărca.'}</p>
+        {:else}
+          <div class="shop-grid">
+            {#each shop as item (item.code)}
+              {@const short = item.price - (board?.profile.gold ?? 0)}
+              <article class="shop-card">
+                <!-- a miniature of the site in this theme -->
+                <div class="sc-preview" data-preview={item.theme} aria-hidden="true">
+                  <span class="pv-head"></span>
+                  <span class="pv-card"></span><span class="pv-card"></span>
+                  <span class="pv-accent"></span>
+                  {#if item.theme === 'halloween'}<span class="pv-deco">🎃</span>{/if}
+                  {#if item.theme === 'christmas'}<span class="pv-deco">🎄</span>{/if}
+                </div>
+                <div class="sc-body">
+                  <h3 class="sc-name">{item.name}</h3>
+                  <p class="sc-blurb">{item.blurb}</p>
+                  <div class="sc-foot">
+                    <span class="sc-price"><span class="sc-coin" aria-hidden="true"></span>{item.price.toLocaleString('ro-RO')} gold</span>
+                    {#if item.owned}
+                      {#if item.theme && $theme === item.theme}
+                        <span class="sc-state">Tema activă</span>
+                      {:else if item.theme}
+                        <button class="btn fill" onclick={() => setTheme(item.theme as Theme)}>Folosește tema</button>
+                      {/if}
+                    {:else if short > 0}
+                      <button class="btn" disabled>Îți mai trebuie {short.toLocaleString('ro-RO')} gold</button>
+                    {:else}
+                      <button class="btn fill" disabled={shopBusy} onclick={() => (confirmBuy = item)}>Cumpără</button>
+                    {/if}
+                  </div>
+                  {#if item.owned && item.theme}
+                    <p class="sc-hint">O poți schimba oricând din butonul de temă din colțul de sus.</p>
+                  {:else if item.theme && inSeason(item.theme as Theme)}
+                    <p class="sc-hint">Acum e tema tuturor, gratuit, până la 30 noiembrie. Cumpăr-o ca s-o păstrezi și după.</p>
+                  {/if}
+                </div>
+              </article>
+            {/each}
+            <article class="shop-card">
+              <div class="sc-preview egg-preview" aria-hidden="true">
+                <svg class="egg-svg" viewBox="0 0 80 100">
+                  <path class="egg-shell" d="M40 4C22 4 8 34 8 60c0 20 14 36 32 36s32-16 32-36C72 34 58 4 40 4Z" />
+                  <circle class="egg-spot" cx="26" cy="40" r="7" /><circle class="egg-spot" cx="52" cy="58" r="9" /><circle class="egg-spot" cx="34" cy="76" r="5" />
+                  <text x="40" y="64" class="egg-q">?</text>
+                </svg>
+              </div>
+              <div class="sc-body">
+                <h3 class="sc-name">Ou misterios</h3>
+                <p class="sc-blurb">Un Pokémon la întâmplare, din generațiile 1–3. Îl crești, îl hrănești și evoluează.
+                  Dacă îl ai deja, primești {(comp?.duplicateRefund ?? 200).toLocaleString('ro-RO')} gold înapoi.</p>
+                <div class="sc-foot">
+                  <span class="sc-price"><span class="sc-coin" aria-hidden="true"></span>{(comp?.eggPrice ?? 500).toLocaleString('ro-RO')} gold</span>
+                  {#if (board?.profile.gold ?? 0) < (comp?.eggPrice ?? 500)}
+                    <button class="btn" disabled>Îți mai trebuie {((comp?.eggPrice ?? 500) - (board?.profile.gold ?? 0)).toLocaleString('ro-RO')} gold</button>
+                  {:else}
+                    <button class="btn fill" disabled={hatching === 'shaking'} onclick={buyEgg}>Cumpără și deschide</button>
+                  {/if}
+                </div>
+                <button class="sc-link" onclick={() => openPlace('companions')}>
+                  Pokémonii mei{comp ? ` · ${comp.owned.length} din ${comp.lines.length}` : ''}
+                </button>
+              </div>
+            </article>
+          </div>
+        {/if}
+      </section>
+
+      {#if confirmBuy}
+        <div class="cw-backdrop" role="presentation"
+             onclick={(e) => { if (e.target === e.currentTarget) confirmBuy = null; }}>
+          <div class="cw-box" role="dialog" aria-modal="true" aria-label="Confirmă cumpărarea" tabindex="-1">
+            <h3 class="cw-h">Cumperi {confirmBuy.name}?</h3>
+            <p class="cw-line">Costă <strong>{confirmBuy.price.toLocaleString('ro-RO')} gold</strong>.
+              Îți rămân {((board?.profile.gold ?? 0) - confirmBuy.price).toLocaleString('ro-RO')}.</p>
+            <div class="cw-row">
+              <button class="btn fill" disabled={shopBusy} onclick={() => confirmBuy && buy(confirmBuy)}>Cumpără</button>
+              <button class="btn" onclick={() => (confirmBuy = null)}>Renunță</button>
+            </div>
+          </div>
+        </div>
+      {/if}
+    {:else if tab === 'companions'}
+      <section class="panel">
+        <div class="cp-head">
+          <div>
+            <h2 class="sec-h">Pokémoni</h2>
+            <p class="note">Pokémon din generațiile 1–3. Cel activ se plimbă pe site, jos în stânga, și e singurul pe care îl hrănești și îl mângâi, o dată pe zi.</p>
+          </div>
+          {#if comp}
+            <div class="cp-count"><strong>{comp.owned.length}</strong><span>/ {comp.lines.length}</span></div>
+          {/if}
+        </div>
+        {#if !comp}
+          <p class="note">{compBusy ? 'Se încarcă…' : 'Nu s-au putut încărca.'}</p>
+        {:else}
+          {#if comp.owned.length}
+            <label class="cp-show">
+              <input type="checkbox" checked={!$buddyHidden} onchange={(e) => setBuddyHidden(!e.currentTarget.checked)} />
+              Arată Pokémonul activ pe site
+            </label>
+          {/if}
+          <div class="cp-odds" aria-label="Șanse la un ou">
+            {#each comp.odds as o (o.tier)}<span class="rch r-{o.tier}">{RARITY_LABEL[o.tier]} {o.weight}%</span>{/each}
+            <button class="btn fill cp-egg" disabled={hatching === 'shaking' || (board?.profile.gold ?? 0) < comp.eggPrice} onclick={buyEgg}>
+              Ou misterios · {comp.eggPrice.toLocaleString('ro-RO')} gold
+            </button>
+          </div>
+          <div class="cp-gens" role="tablist" aria-label="Generații">
+            {#each gens as g (g.gen)}
+              <button role="tab" class="cp-gen" class:on={genTab === g.gen} aria-selected={genTab === g.gen} onclick={() => (genTab = g.gen)}>
+                Gen {g.gen} · {GEN_NAME[g.gen] ?? ''} <span>{g.owned} / {g.total}</span>
+              </button>
+            {/each}
+          </div>
+          {#each byTier as g (g.tier)}
+          <h3 class="cp-tier r-{g.tier}">{RARITY_LABEL[g.tier]} <span>{g.owned} / {g.lines.length}</span></h3>
+          <div class="cp-grid">
+            {#each g.lines as l (l.base)}
+              {@const mine = ownedLine(l.base)}
+              {#if mine}
+                <button type="button" class="cp-card r-{l.rarity}" class:active={mine.active} onclick={() => (cardLine = mine.line)}>
+                  {#if mine.evolveTo.length}<span class="cp-flag">Poate evolua</span>
+                  {:else if mine.active && !mine.fedToday}<span class="cp-flag hungry">Flămând</span>{/if}
+                  <img class="cp-sprite" class:sad={mine.mood === 'trist'} src={sprite(mine.shown.id)} alt={mine.shown.name} loading="lazy" />
+                  <span class="cp-name">{mine.shown.name}</span>
+                  <span class="rch r-{l.rarity}">{RARITY_LABEL[l.rarity]}</span>
+                  {#if mine.active}<span class="cp-on">Activ</span>{/if}
+                </button>
+              {:else}
+                <div class="cp-card missing r-{l.rarity}">
+                  <img class="cp-sprite" src={sprite(l.base)} alt="necunoscut" loading="lazy" />
+                  <span class="cp-name">???</span>
+                  <span class="rch r-{l.rarity}">{RARITY_LABEL[l.rarity]}</span>
+                </div>
+              {/if}
+            {/each}
+          </div>
+          {/each}
+        {/if}
+      </section>
     {:else if tab === 'badges'}
       <section class="panel">
         <h2 class="sec-h">Insigne
           <span class="mono count">{board.profile.badges.length}/{board.badgeCatalogue.length}</span>
         </h2>
-        <p class="note">Niciuna nu se ia din prima zi — fiecare cere fie precizie, fie răbdare.</p>
+        <p class="note">Niciuna nu se ia din prima zi: fiecare cere fie precizie, fie răbdare.</p>
         <ul class="badge-grid">
           {#each board.badgeCatalogue as b (b.code)}
             {@const got = board.profile.badges.includes(b.code)}
@@ -1197,7 +1867,174 @@
   .coin.big { width: 30px; height: 30px; }
 
   .stat { display: flex; flex-direction: column; align-items: flex-end; background: none; border: 0; padding: 0; }
-  .stat.as-btn { cursor: pointer; }
+  .stat.as-btn { cursor: pointer; border-radius: var(--radius-md); padding: 2px 6px; margin: -2px -6px; }
+  .stat.as-btn:hover .s-lbl, .stat.as-btn.active .s-lbl { color: var(--accent); }
+  /* The places in the strip: shop, leaderboard. Quieter than the game tabs,
+     which are what the page is for. */
+  .place {
+    display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px;
+    border-radius: var(--radius-pill); border: 1px solid var(--border-default);
+    background: none; color: var(--text-muted); font-size: var(--fs-micro); font-weight: var(--fw-medium);
+    cursor: pointer; white-space: nowrap;
+    transition: color var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease);
+  }
+  .place:hover { color: var(--text-primary); border-color: var(--text-muted); }
+  .place.active { color: var(--accent); border-color: var(--accent); }
+  /* The shop is the one place here worth a nudge, so it takes the accent the
+     game tabs use, outlined like its neighbour and filled once open, the way an
+     active tab is. */
+  .place.shop { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); font-size: var(--fs-small); }
+  .place.shop:hover { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .place.shop.active { color: var(--on-accent); border-color: var(--accent); background: var(--accent); }
+  .shop-ico { width: 17px; height: 17px; flex: 0 0 auto; }
+
+  /* ── companions ── */
+  /* rarity: coloured text in a square-cornered frame of the same colour */
+  .rch {
+    display: inline-block; font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+    letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap;
+    padding: 1px 7px; border: 1px solid currentColor; border-radius: 0;
+  }
+  .r-comun { color: var(--text-muted); }
+  .r-rar { color: #5aa9ff; }
+  .r-epic { color: #b77dff; }
+  .r-legendar { color: var(--warning); }
+  /* .sc-preview's three rows are the theme miniature's; the egg is one centred
+     picture. Two classes, so this wins over .sc-preview defined further down
+     (with one class each, the later rule won and squeezed the egg into the
+     preview's 14px top row). */
+  .sc-preview.egg-preview { display: grid; place-items: center; grid-template-columns: 1fr; grid-template-rows: 1fr; padding: 0; background: radial-gradient(circle at 50% 60%, #2a2140, #120d1c); }
+  .sc-preview.egg-preview::before { display: none; }
+  .egg-svg { width: 74px; height: 92px; filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.5)); }
+  .egg-svg.big { width: 110px; height: 136px; margin: 0 auto; }
+  .egg-shell { fill: #fbf3e4; stroke: #d8c8a8; stroke-width: 1.5; }
+  .egg-spot { fill: #79c07a; }
+  .egg-q { font: 700 26px/1 var(--font-display, serif); fill: #8a7a5e; text-anchor: middle; }
+  .shake { transform-origin: 50% 90%; animation: wobble 0.5s ease-in-out infinite; }
+  @keyframes wobble { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-9deg); } 75% { transform: rotate(9deg); } }
+  .hatch { text-align: center; align-items: center; }
+  .hatch-pop { width: 180px; height: 180px; margin: 0 auto; display: grid; place-items: center; animation: pop 0.45s ease-out; }
+  .hatch-sprite { width: 140px; height: 140px; object-fit: contain; }
+  @keyframes pop { from { transform: scale(0.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  .sc-link { align-self: flex-start; margin-top: var(--space-2); padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: var(--fs-small); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+  .cp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); }
+  .cp-count { font-family: var(--font-mono); color: var(--text-muted); white-space: nowrap; }
+  .cp-count strong { font-size: 1.6rem; color: var(--text-primary); }
+  .cp-show { display: inline-flex; align-items: center; gap: 8px; margin-top: var(--space-2); font-size: var(--fs-small); color: var(--text-muted); cursor: pointer; }
+  .cp-show input { accent-color: var(--accent); width: 16px; height: 16px; }
+  .cp-odds { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: var(--space-3) 0 var(--space-4); }
+  .cp-egg { margin-left: auto; }
+  .cp-gens { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); border-bottom: 1px solid var(--border-subtle); }
+  .cp-gen { font: inherit; font-size: var(--fs-small); padding: 8px 14px; background: none; border: 0; border-bottom: 2px solid transparent; color: var(--text-muted); cursor: pointer; margin-bottom: -1px; }
+  .cp-gen span { font-family: var(--font-mono); font-size: var(--fs-micro); color: var(--text-faint); margin-left: 6px; }
+  .cp-gen:hover { color: var(--text-primary); }
+  .cp-gen.on { color: var(--accent); border-bottom-color: var(--accent); }
+  .cp-gen:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+  .cp-tier { margin: var(--space-5) 0 var(--space-3); font-family: var(--font-mono); font-size: var(--fs-small); letter-spacing: 0.08em; text-transform: uppercase; }
+  .cp-tier span { margin-left: 8px; color: var(--text-faint); font-weight: 400; letter-spacing: 0; }
+  .cp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: var(--space-3); }
+  .cp-card {
+    display: flex; flex-direction: column; align-items: center; gap: 6px; padding: var(--space-3) var(--space-2);
+    border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--surface-inset); color: var(--text-primary);
+  }
+  .cp-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  button.cp-card { position: relative; font: inherit; cursor: pointer; transition: border-color var(--motion-fast) var(--ease); }
+  button.cp-card:hover { border-color: var(--border-strong); }
+  button.cp-card:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+  .cp-flag { position: absolute; top: 6px; left: 6px; font-size: 10px; font-weight: var(--fw-semibold); color: var(--success); }
+  .cp-flag.hungry { color: var(--warning); }
+  .cp-sprite.sad, .pk-art img.sad { filter: grayscale(0.55) brightness(0.85); }
+  .pk-card { width: min(440px, 100%); text-align: center; align-items: center; position: relative; }
+  .pk-x { position: absolute; top: 8px; right: 10px; background: none; border: 0; color: var(--text-muted); font-size: 1.4rem; cursor: pointer; }
+  .pk-x:hover { color: var(--text-primary); }
+  .pk-art { width: 170px; height: 170px; display: grid; place-items: center; margin: 0 auto; border-radius: 50%; }
+  .pk-art img { width: 160px; height: 160px; object-fit: contain; }
+  /* evolution: a white flash over the old form, then the new one */
+  .pk-art.flash { animation: evo 1.6s ease-in-out; }
+  @keyframes evo { 0% { filter: none; } 35%, 60% { filter: brightness(0) invert(1) drop-shadow(0 0 18px #fff); transform: scale(1.08); } 100% { filter: none; transform: scale(1); } }
+  .pk-mood { margin: 0; font-size: var(--fs-small); }
+  .pk-mood.m-fericit { color: var(--success); }
+  .pk-mood.m-bine { color: var(--text-muted); }
+  .pk-mood.m-trist { color: var(--warning); }
+  .pk-mood.m-odihna { color: var(--text-faint); }
+  .pk-care { width: 100%; display: flex; flex-direction: column; gap: 6px; margin-top: var(--space-2); }
+  .pk-care-lbl { font-size: var(--fs-small); color: var(--text-muted); }
+  .pk-care-lbl b { color: var(--text-primary); font-family: var(--font-mono); }
+  .pk-bar { height: 8px; border-radius: 999px; background: var(--surface-inset); overflow: hidden; }
+  .pk-bar span { display: block; height: 100%; background: var(--accent); border-radius: 999px; transition: width var(--motion-base) var(--ease); }
+  .pk-final { margin: var(--space-2) 0 0; font-size: var(--fs-small); color: var(--text-muted); }
+  .pk-hint { margin: 0; font-size: var(--fs-micro); color: var(--text-faint); }
+  .pk-sec { display: block; font-family: var(--font-mono); font-size: var(--fs-micro); letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin-bottom: 6px; }
+  .pk-evolve, .pk-forms { width: 100%; margin-top: var(--space-2); }
+  .pk-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
+  .pk-choice, .pk-form {
+    display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 10px; min-width: 96px;
+    border-radius: var(--radius-md); border: 1px solid var(--border-default); background: var(--surface-inset);
+    color: var(--text-primary); font: inherit; font-size: var(--fs-micro); cursor: pointer;
+  }
+  .pk-choice { border-color: var(--success); }
+  .pk-choice:hover:not(:disabled), .pk-form:hover:not(:disabled) { border-color: var(--accent); }
+  .pk-form.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .pk-choice img, .pk-form img { width: 56px; height: 56px; object-fit: contain; }
+  @media (prefers-reduced-motion: reduce) { .pk-art.flash { animation: none; } }
+  .cp-sprite { width: 88px; height: 88px; object-fit: contain; }
+  /* not caught yet: the outline only */
+  .cp-card.missing .cp-sprite { filter: brightness(0) opacity(0.35); }
+  .cp-card.missing .cp-name { color: var(--text-faint); }
+  .cp-name { font-size: var(--fs-small); font-weight: var(--fw-medium); text-align: center; color: var(--text-primary); }
+  .cp-on { font-size: var(--fs-micro); color: var(--accent); font-weight: var(--fw-semibold); }
+  @media (prefers-reduced-motion: reduce) { .shake, .hatch-pop { animation: none; } }
+
+  /* ── shop ── */
+  .shop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-4); margin-top: var(--space-4); }
+  .shop-card {
+    display: flex; flex-direction: column; overflow: hidden;
+    border: 1px solid var(--border-default); border-radius: var(--radius-lg); background: var(--surface-inset);
+  }
+  /* A miniature page in the theme's own colours, so the card shows what you buy. */
+  .sc-preview {
+    position: relative; height: 120px; padding: 10px; display: grid; gap: 6px;
+    grid-template-columns: 1fr 1fr; grid-template-rows: 14px 1fr 10px;
+    background: #130b19;
+  }
+  .sc-preview .pv-head { grid-column: 1 / -1; border-radius: 4px; background: #1c1124; }
+  .sc-preview .pv-card { border-radius: 6px; background: #1c1124; border: 1px solid rgba(255, 196, 140, 0.15); }
+  .sc-preview .pv-accent { grid-column: 1 / 2; border-radius: 99px; background: #ff8a1f; width: 60%; }
+  .sc-preview .pv-deco { position: absolute; right: 12px; bottom: 6px; font-size: 26px; line-height: 1; }
+  /* the Christmas card: the same miniature in midnight navy and ice blue */
+  .sc-preview[data-preview='christmas'] { background: #0a1324; }
+  .sc-preview[data-preview='christmas'] .pv-head { background: #101c33; }
+  .sc-preview[data-preview='christmas'] .pv-card { background: #101c33; border-color: rgba(190, 225, 255, 0.17); }
+  .sc-preview[data-preview='christmas'] .pv-accent { background: #6cc4ff; }
+  /* snow instead of the cobweb every other card draws */
+  .sc-preview[data-preview='christmas']::before {
+    width: 100%; height: 100%; opacity: 0.55;
+    background:
+      radial-gradient(circle, #eaf4ff 1px, transparent 1.6px) 0 0 / 22px 22px,
+      radial-gradient(circle, #eaf4ff 0.8px, transparent 1.3px) 11px 9px / 26px 26px;
+  }
+  .sc-preview::before {
+    content: ''; position: absolute; left: 0; top: 0; width: 56px; height: 56px; opacity: 0.5;
+    background:
+      radial-gradient(circle at 0 0, transparent 14px, rgba(253, 240, 227, 0.5) 15px, transparent 16px),
+      radial-gradient(circle at 0 0, transparent 28px, rgba(253, 240, 227, 0.4) 29px, transparent 30px),
+      radial-gradient(circle at 0 0, transparent 42px, rgba(253, 240, 227, 0.3) 43px, transparent 44px);
+  }
+  .sc-body { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4); }
+  .sc-name { margin: 0; font-family: var(--font-display); font-size: var(--fs-body); }
+  .sc-blurb { margin: 0; font-size: var(--fs-small); color: var(--text-muted); line-height: 1.5; }
+  .sc-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-top: var(--space-2); }
+  .sc-price { display: inline-flex; align-items: center; gap: 6px; font-family: var(--font-mono); color: var(--warning); font-variant-numeric: tabular-nums; }
+  .sc-coin { width: 14px; height: 14px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fbeaae, #e0a51c 55%, #a96d08); }
+  .sc-state { font-size: var(--fs-small); color: var(--success); font-weight: var(--fw-medium); }
+  .sc-hint { margin: 0; font-size: var(--fs-micro); color: var(--text-faint); }
+  .rank-btn {
+    display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none;
+    font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer;
+  }
+  .rank-btn:hover, .rank-btn.active { text-decoration: underline; text-underline-offset: 3px; }
+  .place:focus-visible, .rank-btn:focus-visible, .stat.as-btn:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+
   .s-num { font-family: var(--font-mono); font-size: var(--fs-body); color: var(--text-primary); font-variant-numeric: tabular-nums; }
   .s-num.gold { color: var(--warning); display: inline-flex; align-items: center; gap: 6px; }
   /* Drawn rather than an emoji: emoji render differently on every platform and
@@ -1222,8 +2059,11 @@
   .tab:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-default); }
   .tab.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   .tab.soon { opacity: 0.5; cursor: not-allowed; }
-  /* factions/badges are destinations, not games — set them apart */
+  /* Facțiuni is a place, not a game: pushed to the far end of the row */
   .tab.sep { margin-left: auto; }
+  /* the Pokémoni tab wears the active one as its icon */
+  .t-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); margin-left: 2px; }
+  .t-sprite { width: 26px; height: 26px; margin: -6px 0 -6px -4px; object-fit: contain; }
   .soon-tag { font-family: var(--font-mono); font-size: var(--fs-micro); text-transform: uppercase; letter-spacing: 0.06em; }
 
   /* ── game ────────────────────────────────────────────────────────────── */
@@ -1237,6 +2077,107 @@
      minmax keeps the face readable rather than shrinking to fit the count. */
   .cr-help { margin: 0 0 var(--space-4); font-size: var(--fs-small); color: var(--text-muted); max-width: 68ch; }
   .cr-help span { display: inline-block; }
+  /* ── Note ───────────────────────────────────────────────────────────────── */
+  /* The streak is the whole point of an endless run, so it is the largest thing
+     on the panel. Everything else is context for it. */
+  /* A stat row, not a sentence: every item is a figure with its label under it,
+     so the three read as one group instead of three phrasings. */
+  /* Back to the original placement: the streak on the left, the other two
+     together on the right. Only the way each stat is written changed. */
+  .hl-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: var(--space-4); margin-bottom: var(--space-4); flex-wrap: wrap;
+  }
+  .hl-side { display: flex; align-items: flex-start; gap: var(--space-4); }
+  .hl-stat { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .hl-n {
+    font-size: 1.5rem; font-weight: 800; line-height: 1;
+    font-variant-numeric: tabular-nums; color: var(--text-primary);
+  }
+  .hl-n i { font-size: .9rem; font-style: normal; font-weight: 600; color: var(--text-muted); }
+  .hl-n { display: inline-flex; align-items: center; gap: 4px; }
+  /* Sized to the figure beside it rather than the 24px the header coin uses. */
+  .hl-coin { width: 17px; height: 17px; }
+  .hl-unit { font-size: .8rem; font-style: normal; font-weight: 600; color: var(--text-muted); }
+  .hl-l {
+    font-size: var(--fs-micro); color: var(--text-muted);
+    text-transform: lowercase; letter-spacing: .04em;
+  }
+  /* The streak is what the run is about, so it is the one figure that is bigger
+     than the rest and carries the accent. */
+  .hl-stat-main .hl-n { font-size: 2.4rem; color: var(--accent); }
+  .hl-stat-gold { min-width: 92px; }
+  .hl-stat-gold.full .hl-n,
+  .hl-stat-gold.full .hl-l { color: var(--warning); }
+  .hl-bar {
+    display: block; width: 100%; height: 4px; border-radius: 2px; margin-top: 3px;
+    background: var(--surface-inset); overflow: hidden;
+  }
+  .hl-bar i { display: block; height: 100%; background: var(--accent); transition: width var(--motion-base) var(--ease); }
+  .hl-stat-gold.full .hl-bar i { background: var(--warning); }
+  /* Centred and tight: the two posters are being compared with each other, so
+     they belong next to each other under the question rather than pushed to
+     opposite edges of the panel. */
+  .hl-pair {
+    display: flex; justify-content: center; align-items: flex-start;
+    gap: var(--space-3); margin-bottom: var(--space-3);
+  }
+  /* No frame. The poster is already a rectangle with a hard edge; a box around
+     it was a second border doing nothing. */
+  .hl-card {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    width: fit-content; margin: 0 auto; max-width: 100%; text-align: center;
+  }
+  /* Without a border the verdict lands on the number itself, which is also
+     where the eye goes when the answer appears. */
+  .hl-card.hit  .hl-score { color: var(--success); }
+  .hl-card.miss .hl-score { color: var(--danger); }
+  .hl-img {
+    height: 190px; width: auto; aspect-ratio: 2 / 3; object-fit: cover;
+    border-radius: var(--radius-sm); background: var(--surface-inset);
+  }
+  .hl-name {
+    max-width: 128px;
+    font-size: var(--fs-micro); font-weight: 600; line-height: 1.25;
+    display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2;
+    -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .hl-score { font-size: 1.6rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
+  .hl-q { margin: 0 0 var(--space-3); font-size: var(--fs-small); text-align: center; line-height: 1.4; }
+  .hl-vs {
+    align-self: center; padding-top: 74px;
+    font-size: var(--fs-micro); color: var(--text-muted);
+    text-transform: uppercase; letter-spacing: .12em;
+  }
+  .hl-hidden { color: var(--text-muted); }
+
+  .hl-pick {
+    display: flex; gap: var(--space-2); justify-content: center;
+    margin-bottom: var(--space-3);
+  }
+  .hl-btn {
+    padding: var(--space-2) var(--space-4); border-radius: var(--radius-md);
+    cursor: pointer; font-size: var(--fs-small); font-weight: 700; line-height: 1;
+    border: 2px solid var(--border-default); background: var(--surface-inset);
+    color: var(--text-primary); transition: border-color var(--motion-fast) var(--ease);
+  }
+  .hl-btn.up:hover    { border-color: var(--success); color: var(--success); }
+  .hl-btn.down:hover  { border-color: var(--danger); color: var(--danger); }
+  .hl-btn:disabled    { opacity: .5; cursor: not-allowed; }
+
+  .hl-msg {
+    margin: 0; padding: var(--space-2) var(--space-3); text-align: center;
+    font-size: var(--fs-small); font-weight: 600; border-radius: var(--radius-md);
+    background: var(--surface-inset); border: 1px solid var(--danger); color: var(--danger);
+  }
+  .hl-msg.hit { border-color: var(--success); color: var(--success); }
+  .hl-mark { margin-right: 6px; font-weight: 800; }
+  @media (max-width: 560px) {
+    .hl-img { height: 132px; }
+    .hl-score { font-size: 1.2rem; }
+    .hl-stat-main .hl-n { font-size: 1.8rem; }
+    .hl-pair { gap: var(--space-2); }
+  }
   /* ── Grupe ─────────────────────────────────────────────────────────────── */
   /* Posters rather than titles alone: a wall of romaji is unreadable at a
      glance, and recognising a show by its art is most of what makes the
@@ -1376,6 +2317,18 @@
   /* A chosen answer looks chosen — typing again clears it, so the border is the
      only signal that the box holds a real id rather than loose text. */
   .cr-wrap input.locked { border-color: var(--accent); }
+  /* typed but never picked, flagged when the player tried to send */
+  .cr-wrap input.unpicked {
+    border-color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, var(--surface-inset));
+  }
+  .cr-warn {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
+    margin-top: var(--space-4); padding: var(--space-3) var(--space-4);
+    border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+    background: color-mix(in srgb, var(--danger) 9%, transparent); border-radius: var(--radius-md);
+  }
+  .cr-warn p { margin: 0; flex: 1 1 16rem; font-size: var(--fs-small); color: var(--text-primary); line-height: 1.45; }
   .cr-res { display: flex; flex-direction: column; gap: 2px; }
   .cr-line { display: flex; gap: 5px; align-items: baseline; font-size: var(--fs-micro); color: var(--text-faint); }
   .cr-line.hit { color: var(--text-primary); }
@@ -1450,7 +2403,10 @@
   .sug button:hover { background: var(--surface-inset); }
 
   .btn { padding: var(--space-3) var(--space-5); border-radius: var(--radius-md); font-size: var(--fs-small); cursor: pointer; border: 1px solid transparent; white-space: nowrap; }
-  .btn.fill { background: var(--accent); color: var(--on-accent); }
+  /* height: auto because .fill is also the progress bars' inner bar (height
+     100%), and that rule stretched every filled button to its panel's height:
+     the character round's Trimite button stood 560 px tall. */
+  .btn.fill { height: auto; background: var(--accent); color: var(--on-accent); }
   .btn.fill:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn.ghost { background: none; border-color: var(--border-default); color: var(--text-muted); }
   .btn.ghost:hover { color: var(--text-primary); }
@@ -1613,7 +2569,9 @@
   .d-mark { font-size: var(--fs-small); }
 
   @media (max-width: 720px) {
-    .tab.sep { margin-left: 0; }
     .strip { gap: var(--space-3); }
+    .tab.sep { margin-left: 0; }
+    /* the two places share the last line instead of one being left alone */
+    .place { order: 10; flex: 1 1 40%; justify-content: center; }
   }
 </style>

@@ -2,7 +2,10 @@
   import { mediaUrl } from '$lib/media';
   import { goto } from '$app/navigation';
   import CommentSection from '$lib/components/CommentSection.svelte';
+  import CreditsEditor from '$lib/components/CreditsEditor.svelte';
+  import { authStore as auth } from '$lib/stores/auth';
   import { api } from '$lib/api';
+  import { trackTimeInView } from '$lib/viewTime';
   import { displayName, titleRef } from '$lib/types';
   import { sourceName } from '$lib/providers';
   import { nameHue } from '$lib/avatar';
@@ -34,6 +37,16 @@
   });
 
   // ── native reader — our pages when we have them, iframe fallback
+  // Time with the chapter open and in view, for Wrapped: from one minute on, a
+  // chapter counts as read (lib/viewTime.ts, handler/chapter_views.go).
+  $effect(() => {
+    const chId = ch.id;
+    if (!$auth.isAuthenticated) return;
+    return trackTimeInView((s, keepalive) => {
+      api.addChapterViewTime(chId, s, keepalive).catch(() => {});
+    });
+  });
+
   let pageSet = $state<ChapterPages | null>(null);
   let pageIdx = $state(0);
   let mode = $state<'paged' | 'vertical'>('paged');
@@ -134,7 +147,7 @@
     <select class="ch-select" value={chapNum(ch.chapterNumber)} onchange={onSelect}>
       {#each data.chapters as c (c.id)}
         <option value={chapNum(c.chapterNumber)}>
-          Cap. {chapNum(c.chapterNumber)}{c.title ? ` — ${c.title}` : ''}
+          Cap. {chapNum(c.chapterNumber)}{c.title ? `: ${c.title}` : ''}
         </option>
       {/each}
     </select>
@@ -178,7 +191,7 @@
     <div class="frame">
       <iframe
         src={current.hostingUrl}
-        title={`${displayName(m)} — cap. ${chapNum(ch.chapterNumber)}`}
+        title={`${displayName(m)} · cap. ${chapNum(ch.chapterNumber)}`}
         sandbox="allow-scripts allow-same-origin allow-presentation"
         allowfullscreen
         referrerpolicy="no-referrer"
@@ -255,6 +268,13 @@
         </a>
       {/if}
     </div>
+  {/if}
+  {#if $auth.user?.role === 'admin' && credits?.releaseId}
+    <CreditsEditor
+      releaseId={credits.releaseId}
+      {credits}
+      onSaved={() => api.getChapterCredits(m.id, chapNum(ch.chapterNumber)).then((r) => (credits = r.data)).catch(() => {})}
+    />
   {/if}
 
   <!-- per-chapter comments -->

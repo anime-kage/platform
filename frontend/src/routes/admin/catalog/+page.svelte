@@ -95,7 +95,7 @@
       // which of the two happened instead of a flat "Importat".
       toast.success(
         r.created === false
-          ? `„${r.data.title}” era deja în catalog — o deschid.`
+          ? `„${r.data.title}” era deja în catalog, o deschid.`
           : `Adăugat în catalog: ${r.data.title}`
       );
       goto(`/admin/${media}/${r.data.id}`);
@@ -150,7 +150,7 @@
     <form class="card" onsubmit={(e) => { e.preventDefault(); searchMal(); }}>
       <span class="kicker">Import din MyAnimeList</span>
       <p class="muted">
-        Caută seria după nume și adaugă-o în catalog — metadatele vin din Jikan,
+        Caută seria după nume și adaugă-o în catalog. Metadatele vin din Jikan,
         cu AniList ca rezervă.
       </p>
       <div class="row">

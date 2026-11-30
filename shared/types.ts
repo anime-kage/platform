@@ -9,6 +9,8 @@ export interface User {
   id: number;
   username: string;
   email: string;
+  /** site themes bought in the arcade shop; on /api/auth/me and login only */
+  ownedThemes?: string[];
   avatarUrl?: string;
   bio?: string;
   favoriteGenres: string[];
@@ -192,6 +194,8 @@ export interface Release {
   /** who verification is routed to — filters queues; coordinators/admins can reassign */
   assignedVerifierId?: number;
   state: 'draft' | 'in_review' | 'changes_requested' | 'approved' | 'published';
+  /** taken by the automatic pipeline: approving it burns, uploads and publishes it on its own */
+  auto?: boolean;
   reviewNotes?: string;
   createdAt: string;
   updatedAt: string;
@@ -226,6 +230,10 @@ export interface SubtitleEvent {
   enText: string;
   roText: string;
   edited: boolean;
+  /** where the line sits on screen; the older, two-way form of `align` */
+  position: 'bottom' | 'top';
+  /** placement on the 3x3 grid, 1-9 as in ASS {\anN}: 7-9 top, 4-6 middle, 1-3 bottom; 2 is the usual bottom centre */
+  align: number;
 }
 
 /** Result of the admin "test this source before saving" button (PLAN 5.2). */
@@ -289,6 +297,29 @@ export interface AdminReportedComment {
 }
 
 /** A row of the admin user manager. */
+/** Someone else with the same release open in the editor (presence). */
+export interface EditorPresence {
+  userId: number;
+  username: string;
+  avatarUrl?: string | null;
+  /** the line they are on, null for none */
+  idx: number | null;
+  /** typing in that line */
+  editing: boolean;
+}
+
+/** A line someone else saved, or reload when many changed at once. */
+export interface EditorLineChange {
+  seq: number;
+  idx: number;
+  roText?: string;
+  startMs?: number;
+  endMs?: number;
+  reload?: boolean;
+  by: number;
+  byName: string;
+}
+
 export interface AdminUser {
   id: number;
   username: string;
@@ -546,6 +577,67 @@ export interface CommunityReview {
   title: { id: number; title: string; titleRomanian?: string; imageUrl?: string; year?: number };
 }
 
+/** Anime-Kage Wrapped: one member's year on the site (GET /api/wrapped). */
+export interface Wrapped {
+  year: number;
+  since: string;
+  memberSince: string;
+  episodes: number;
+  series: number;
+  hours: number;
+  measuredPart: number;
+  topSeries: { id: number; title: string; slug?: string; imageUrl?: string; episodes: number }[];
+  topGenres: { name: string; count: number }[];
+  busiestMonth?: { name: string; count: number };
+  busiestDay?: { name: string; count: number };
+  peakHour?: number;
+  favWeekday?: number;
+  first?: { title: string; slug?: string; episode: number; at: string };
+  topPercent?: number;
+  watchers: number;
+  comments: number;
+  reviews: number;
+  chat: number;
+  forum: number;
+  badges: number;
+  pokemon: number;
+  gamesPlayed: number;
+  translated: number;
+  verified: number;
+  published: number;
+  /** manga: chapters with at least a minute on the page */
+  chapters: number;
+  mangaSeries: number;
+  topManga: { id: number; title: string; slug?: string; imageUrl?: string; episodes: number }[];
+  /** the year before, for the comparison slide; absent when it had nothing */
+  previous?: WrappedTotals;
+}
+
+/** A year in four numbers, under the same rules as Wrapped. */
+export interface WrappedTotals {
+  year: number;
+  episodes: number;
+  series: number;
+  hours: number;
+  chapters: number;
+}
+
+/** One row of the Comentarii tab: a comment from anywhere on the site. */
+export interface CommunityComment {
+  id: number;
+  content: string;
+  createdAt: string;
+  likesCount: number;
+  repliesCount: number;
+  isReply: boolean;
+  kind: 'anime' | 'episode' | 'manga' | 'chapter' | 'review' | 'announcement';
+  target: string;
+  detail?: string;
+  link: string;
+  imageUrl?: string;
+  user: Pick<User, 'id' | 'username' | 'avatarUrl'>;
+}
+
 /** One line of the friends-only activity feed. */
 export interface ActivityEvent {
   type: 'review' | 'list' | 'thread';
@@ -587,6 +679,8 @@ export interface HallOfFame {
     nothing published there yet, no recorded reviewer, or a release published
     before `published_by` existed (PLAN 8.20; deliberately not backfilled). */
 export interface ReleaseCredits {
+  /** the published release the credits come from: admins edit them by it */
+  releaseId?: number;
   translator: Pick<User, 'id' | 'username' | 'avatarUrl'> | null;
   verifier: Pick<User, 'id' | 'username' | 'avatarUrl'> | null;
   coordinator: Pick<User, 'id' | 'username' | 'avatarUrl'> | null;
@@ -650,6 +744,8 @@ export interface ScheduleSlot {
   scheduledAt: string;
   note?: string;
   createdByName?: string;
+  /** put there by the automatic pipeline: only the day is meant, so no hour is shown */
+  auto: boolean;
   title: string;
   titleEnglish?: string;
   titleRomanian?: string;
@@ -894,6 +990,10 @@ export interface Notification {
 export interface ChatMessage {
   id: number;
   body: string;
+  /** the sender's active Pokémon (species id, picture /companions/{id}.webp); absent when none */
+  companion?: number;
+  /** that Pokémon's name, for the tooltip */
+  companionName?: string;
   /** Twitch-style reply: a snapshot of what was answered, so the quote still
    *  reads correctly even if the original is later deleted. */
   replyToUser?: string;
@@ -988,6 +1088,68 @@ export interface GameCharSlot {
   gaveSeries: boolean;
 }
 
+/** A Pokémon, as a companion form. Its picture is /companions/{id}.webp. */
+export interface CompanionForm {
+  id: number;
+  name: string;
+}
+
+export type CompanionRarity = 'comun' | 'rar' | 'epic' | 'legendar';
+
+/** A companion a member owns: one per line, named by the line's first form. */
+export interface Companion {
+  line: number;
+  /** generation of the line's first form: Zubat's line is Gen 1 even at Crobat */
+  gen: number;
+  rarity: CompanionRarity;
+  /** furthest form reached */
+  species: CompanionForm;
+  /** form on display, any of `unlocked` */
+  shown: CompanionForm;
+  unlocked: CompanionForm[];
+  care: number;
+  active: boolean;
+  /** care the next evolution needs; 0 at a final form */
+  nextAt: number;
+  /** what it can evolve into right now (several for Eevee); empty until it has the care */
+  evolveTo: CompanionForm[];
+  fedToday: boolean;
+  pettedToday: boolean;
+  /** cared for today or yesterday: fericit; two days: bine; three or more: trist */
+  mood: 'fericit' | 'bine' | 'trist';
+}
+
+export interface CompanionCatalogue {
+  owned: Companion[];
+  /** every line an egg can hatch, to draw the missing ones */
+  lines: { base: number; gen: number; rarity: CompanionRarity; members: CompanionForm[] }[];
+  gold: number;
+  eggPrice: number;
+  duplicateRefund: number;
+  odds: { tier: CompanionRarity; weight: number }[];
+}
+
+export interface HatchResult {
+  species: CompanionForm;
+  rarity: CompanionRarity;
+  duplicate: boolean;
+  refund: number;
+  gold: number;
+}
+
+/** One item in the arcade shop, as this member sees it. */
+export interface ShopItem {
+  code: string;
+  kind: 'theme';
+  name: string;
+  blurb: string;
+  /** price in gold */
+  price: number;
+  /** the site theme it unlocks, for kind "theme" */
+  theme?: string;
+  owned: boolean;
+}
+
 export interface GameCharHit {
   id: number;
   name: string;
@@ -1006,9 +1168,44 @@ export interface GameAnswer {
   year?: number;
 }
 
+export interface GameHiloCard {
+  animeId: number;
+  title: string;
+  titleEnglish?: string;
+  titleRomanian?: string;
+  image?: string;
+  /** Absent on the right-hand card while it is unanswered: it is the answer. */
+  score?: number;
+}
+
+export interface GameHiloState {
+  left: GameHiloCard;
+  right: GameHiloCard;
+  streak: number;
+  best: number;
+  earnedGold: number;
+  earnedXp: number;
+  goldCap: number;
+  xpCap: number;
+}
+
+export interface GameHiloResult {
+  correct: boolean;
+  rightScore: number;
+  streak: number;
+  best: number;
+  awardXp: number;
+  awardGold: number;
+  next: GameHiloState;
+}
+
 export interface GameGroupTile {
   animeId: number;
   title: string;
+  /** So the board can pick a title with displayName, exactly as every other
+   *  page does, instead of showing the romaji it happens to be keyed by. */
+  titleEnglish?: string;
+  titleRomanian?: string;
   image?: string;
 }
 
@@ -1047,6 +1244,9 @@ export interface GamePuzzle {
   /** Theme mode: audio plays while guessing, video is the paid final clue. */
   audio?: string;
   video?: string;
+  /** The same song from a second provider, used when the first fails. */
+  audioAlt?: string;
+  videoAlt?: string;
   themeSlug?: string;
   themeSong?: string;
   /** Grupe: sixteen tiles, four hidden groups. `found` holds only the groups
@@ -1130,3 +1330,59 @@ export interface GameBoard {
   columns: GameColumn[];
   chest: GameChest;
 }
+
+/** The automatic episode pipeline: one automated series. */
+export interface AutoFeed {
+  id: number;
+  animeId: number;
+  animeTitle: string;
+  /** Nyaa search for the release group's uploads, e.g. "[SubsPlease] Sakamoto Days (1080p)" */
+  query: string;
+  /** the first episode the pipeline may take: older ones are never touched */
+  nextEpisode: number;
+  /** ours = Nyaa's + offset */
+  episodeOffset: number;
+  uploaderId: number;
+  uploaderName: string;
+  active: boolean;
+  lastCheckedAt: string | null;
+  /** when Nyaa is next asked: often around the episode's day, every few hours otherwise */
+  nextCheckAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  /** an episode is taken from the best-seeded upload, once it has at least this many */
+  minSeeders: number;
+  /** the audio kept: Japanese, or English for a series whose original audio is English */
+  audioLang: 'jpn' | 'eng';
+  /** the season the uploads are labelled with ("S02E05", "Season 2"), 0 = not checked */
+  season: number;
+  animeImage: string | null;
+  /** the highest episode the feed has taken, null when none yet */
+  lastEpisode: number | null;
+  /** the next day the series is on the programme */
+  nextSlot: string | null;
+}
+
+export type AutoStage =
+  | 'found' | 'downloading' | 'translating' | 'review' | 'burning'
+  | 'uploading' | 'publishing' | 'published' | 'failed';
+
+/** The automatic episode pipeline: one episode it took. */
+export interface AutoJob {
+  id: number;
+  feedId: number;
+  animeId: number;
+  animeTitle: string;
+  episodeNumber: number;
+  nyaaTitle: string;
+  stage: AutoStage;
+  releaseId: number | null;
+  sourceUrl: string | null;
+  error: string | null;
+  attempts: number;
+  createdAt: string;
+  updatedAt: string;
+  /** seeders of the upload it was taken from */
+  seeders: number | null;
+}
+

@@ -19,6 +19,7 @@ import type {
   ForumThread,
   ForumReply,
   ProfileBanner,
+  CompanionForm,
   HistoryDay,
   ActivityEvent,
   Announcement,
@@ -230,6 +231,8 @@ export type PublicUser = {
   network: FollowNetwork;
   /** the series they chose as a backdrop (PLAN 8.17); null for most members */
   banner: ProfileBanner | null;
+  /** their active Pokémon; null when none, or when the viewer is signed out */
+  companion: CompanionForm | null;
 };
 
 /** Public profile by username; null when the account doesn't exist.
@@ -355,6 +358,39 @@ export async function searchAnime(
   if (params.genre) p.set('genres', params.genre);
   const r = await get<Paginated<Anime>>(f, `/api/anime/search?${p}`);
   return { ...r, data: r.data.map(normAnime) };
+}
+
+/** A series page open to guests (anime.public_page): no player links, ever. */
+export interface PublicSeries {
+  slug: string;
+  title: string;
+  titleEnglish?: string;
+  titleRomanian?: string;
+  synopsis?: string;
+  imageUrl?: string;
+  year?: number;
+  season?: string;
+  type: string;
+  status: string;
+  genres: string[];
+  studios: string[];
+  episodes: { number: number; title?: string; airDate?: string }[];
+  seasons: { slug?: string; title: string; year?: number; public: boolean; current: boolean }[];
+  updatedAt: string;
+}
+
+/** The public page for a slug, or null when the series has none. */
+export async function publicSeries(f: Fetch, slug: string): Promise<PublicSeries | null> {
+  try {
+    return (await get<{ data: PublicSeries }>(f, `/api/public/series/${encodeURIComponent(slug)}`)).data;
+  } catch {
+    return null;
+  }
+}
+
+/** Every public series page, for the sitemap. */
+export async function publicSeriesList(f: Fetch): Promise<{ slug: string; updatedAt: string }[]> {
+  return (await get<{ data: { slug: string; updatedAt: string }[] }>(f, '/api/public/series')).data;
 }
 
 /** By numeric id or by slug — the API resolves either. */

@@ -225,6 +225,109 @@
   filter: saturate(1.04) contrast(1.01) hue-rotate(-6deg);
 }
 
+/* ============================================================
+   Halloween theme — bought in the arcade shop (1000 gold), kept
+   for good. Like sakura it is the dark theme in costume, not a
+   new layout: a purple-black night ground, pumpkin-orange accent,
+   candle-warm ink. The cobwebs, ghosts and bats are drawn by
+   HalloweenDecor.svelte, which only mounts while this theme is on.
+   Toggled by data-theme="halloween" on <html>.
+   ============================================================ */
+:root[data-theme='halloween'] {
+  /* night-purple ink scale, so raw --ink-* users pick up the theme too */
+  --ink-900: #08050c;
+  --ink-850: #0d0812;
+  --ink-800: #130b19;
+  --ink-700: #1c1124;
+  --ink-600: #2a1934;
+  --ink-500: #3d2449;
+
+  --surface-base: var(--ink-800);
+  --surface-raised: var(--ink-700);
+  --surface-overlay: var(--ink-600);
+  --surface-inset: var(--ink-900);
+
+  --border-subtle: rgba(255, 196, 140, 0.08);
+  --border-default: rgba(255, 196, 140, 0.15);
+  --border-strong: rgba(255, 138, 31, 0.5);
+
+  --text-primary: #fdf0e3;
+  --text-muted: #cdb3a2;    /* warm candle-grey */
+  --text-faint: #96806f;    /* decoration only, same rule as the default */
+
+  --accent: #ff8a1f;        /* pumpkin */
+  --accent-hover: #ffa24d;
+  --accent-strong: #c2410c; /* burnt orange for hero gradients */
+  --on-accent: #1f0b00;     /* near-black text on orange fills */
+  --focus-ring: rgba(255, 138, 31, 0.5);
+
+  --danger: #f2555b;
+  --success: #7bd389;       /* a little slime green */
+  --warning: #f5c542;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-2: 0 6px 16px rgba(0, 0, 0, 0.55);
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.65);
+
+  color-scheme: dark;
+}
+
+:root[data-theme='halloween'] .media-tone {
+  filter: saturate(1.05) contrast(1.02) sepia(0.08);
+}
+
+/* ============================================================
+   Christmas theme — bought in the arcade shop (1000 gold), and
+   everyone's default from 1 December to 7 January. The dark
+   theme in costume again, as a frozen winter night: a midnight
+   navy ground, an ice-blue accent, frost-white ink. The snow, the
+   icicles and lights, the frost and the frosted tree are drawn by
+   ChristmasDecor.svelte, mounted only while this theme is on.
+   Toggled by data-theme="christmas" on <html>.
+   ============================================================ */
+:root[data-theme='christmas'] {
+  /* midnight-navy ink scale, so raw --ink-* users pick up the theme too */
+  --ink-900: #040812;
+  --ink-850: #070d1b;
+  --ink-800: #0a1324;
+  --ink-700: #101c33;
+  --ink-600: #182945;
+  --ink-500: #24395c;
+
+  --surface-base: var(--ink-800);
+  --surface-raised: var(--ink-700);
+  --surface-overlay: var(--ink-600);
+  --surface-inset: var(--ink-900);
+
+  --border-subtle: rgba(190, 225, 255, 0.09);
+  --border-default: rgba(190, 225, 255, 0.17);
+  --border-strong: rgba(108, 196, 255, 0.5);
+
+  --text-primary: #eef6ff;  /* frost white */
+  --text-muted: #a9bdd6;    /* ice grey */
+  --text-faint: #6f86a3;    /* decoration only, same rule as the default */
+
+  --accent: #6cc4ff;        /* ice blue */
+  --accent-hover: #93d5ff;
+  --accent-strong: #2b7fd1; /* deep glacier for hero gradients */
+  --on-accent: #04121f;     /* near-black navy text on ice fills */
+  --focus-ring: rgba(108, 196, 255, 0.5);
+
+  --danger: #ff6b81;
+  --success: #6fe0c3;       /* mint ice */
+  --warning: #f2d27a;
+
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow-2: 0 6px 16px rgba(0, 0, 0, 0.55);
+  --shadow-3: 0 16px 40px rgba(0, 0, 0, 0.65);
+
+  color-scheme: dark;
+}
+
+:root[data-theme='christmas'] .media-tone {
+  filter: saturate(0.96) contrast(1.03) hue-rotate(-4deg);
+}
+
 /* ---- Large displays ------------------------------------------------------
    The scale above only ever went down. Every breakpoint in this file is a
    max-width, so 1240px was both the design's comfortable width and its ceiling,

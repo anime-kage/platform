@@ -11,3 +11,18 @@ policies:
     # A still-firing alert is repeated every 4h rather than every few minutes:
     # an alert channel people mute is worse than no alert channel.
     repeat_interval: 4h
+    routes:
+      # Reminders are a different kind of alert from the rest.
+      # critical/warning mean something is broken now, and 4h is the
+      # right nag for that. A reminder means "do this when it suits
+      # you" and stays firing for days by design — the pending reboot
+      # is the only one so far. At 4h that is six identical messages a
+      # day for a task whose answer is "at the next quiet hour", which
+      # is how an alert channel gets muted. Once a day says the same.
+      - receiver: discord-alerts
+        object_matchers:
+          - ['severity', '=', 'reminder']
+        group_by: ['alertname']
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 24h

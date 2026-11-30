@@ -63,7 +63,8 @@
                   <span class="main">
                     <span class="t">{displayName(s)}</span>
                     <span class="e">
-                      Ep {s.episodeNumber} · {hhmm(s.scheduledAt)}
+                      <!-- an automatic slot means the day only: its hour would be a guess -->
+                      Ep {s.episodeNumber}{#if !s.auto} · {hhmm(s.scheduledAt)}{/if}
                       {#if s.published}<span class="live">disponibil</span>{/if}
                     </span>
                     {#if s.note}<span class="note">{s.note}</span>{/if}

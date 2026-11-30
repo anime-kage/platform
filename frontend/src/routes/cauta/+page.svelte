@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
   import PosterCard from '$lib/components/PosterCard.svelte';
-  import { animeHref, mangaHref } from '$lib/types';
+  import { animeHref, mangaHref, genreRo } from '$lib/types';
 
   let { data } = $props();
 
@@ -12,11 +13,82 @@
   const shown = $derived(
     (showAnime ? data.anime.length : 0) + (showManga ? data.manga.length : 0)
   );
+
+  // The search box sits on the page itself, so a phone (whose header has no
+  // search) can search and refine here. Recent searches stay on this device.
+  const RECENT_KEY = 'ak-recent-search';
+  let term = $state('');
+  let recent = $state<string[]>([]);
+  $effect(() => {
+    term = data.q;
+  });
+  $effect(() => {
+    try {
+      const list: string[] = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]');
+      const q = data.q;
+      // a local first: reading `recent` back here would make this effect
+      // depend on what it writes, and it would run itself in a loop
+      const next = q ? [q, ...list.filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 8) : list;
+      if (q) localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+      recent = next;
+    } catch {
+      recent = [];
+    }
+  });
+  function clearRecent() {
+    recent = [];
+    try { localStorage.removeItem(RECENT_KEY); } catch {}
+  }
+  function submit(e: SubmitEvent) {
+    e.preventDefault();
+    const q = term.trim();
+    if (q) goto(`/cauta?q=${encodeURIComponent(q)}`);
+  }
+
+  // MAL's genre names, as the catalogue's ?gen= filter takes them
+  const GENRES = ['Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Romance', 'Sci-Fi',
+    'Slice of Life', 'Mystery', 'Supernatural', 'Sports', 'Horror', 'Suspense', 'Award Winning'];
 </script>
 
-<svelte:head><title>Căutare: {data.q} · Anime-Kage</title></svelte:head>
+<svelte:head><title>{data.q ? `Căutare: ${data.q}` : 'Caută'} · Anime-Kage</title></svelte:head>
 
 <div class="container browse">
+  <form class="sbox" role="search" onsubmit={submit}>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+    <!-- svelte-ignore a11y_autofocus -->
+    <input
+      type="search"
+      bind:value={term}
+      placeholder="Caută anime sau manga"
+      aria-label="Caută anime sau manga"
+      enterkeyhint="search"
+      autofocus={!data.q}
+    />
+  </form>
+
+  {#if !data.q}
+    {#if recent.length}
+      <div class="sect-row">
+        <h2 class="sect">Căutări recente</h2>
+        <button class="clear" onclick={clearRecent}>Șterge</button>
+      </div>
+      <div class="chips">
+        {#each recent as r (r)}
+          <a class="chip" href={`/cauta?q=${encodeURIComponent(r)}`}>{r}</a>
+        {/each}
+      </div>
+    {/if}
+    <h2 class="sect spaced-s">Genuri</h2>
+    <div class="chips">
+      {#each GENRES as g (g)}
+        <a class="chip" href={`/anime?gen=${encodeURIComponent(g)}`}>{genreRo(g)}</a>
+      {/each}
+    </div>
+    <div class="quick">
+      <a href="/anime">Tot catalogul anime</a>
+      <a href="/manga">Tot catalogul manga</a>
+    </div>
+  {:else}
   <header class="top">
     <div>
       <p class="cat-kicker">Căutare</p>
@@ -59,6 +131,7 @@
         <PosterCard a={m} href={mangaHref(m)} />
       {/each}
     </div>
+  {/if}
   {/if}
 </div>
 
@@ -109,6 +182,32 @@
     background: var(--surface-raised); border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm); padding: 1px 7px; letter-spacing: 0;
   }
+
+  .sbox {
+    display: flex; align-items: center; gap: 10px;
+    margin-bottom: var(--space-5); padding: 0 14px; min-height: 50px;
+    background: var(--surface-raised); border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+  }
+  .sbox:focus-within { border-color: var(--accent); }
+  .sbox svg { width: 20px; height: 20px; flex: none; fill: none; stroke: var(--text-faint); stroke-width: 2; stroke-linecap: round; }
+  .sbox input {
+    flex: 1; min-width: 0; background: none; border: none; outline: none;
+    color: var(--text-primary); font: inherit; font-size: 1rem; /* 16px: iOS does not zoom */
+  }
+  .sect-row { display: flex; align-items: baseline; justify-content: space-between; }
+  .clear { background: none; border: none; color: var(--accent); font-size: var(--fs-caption); cursor: pointer; }
+  .spaced-s { margin-top: var(--space-6); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    display: inline-flex; align-items: center; min-height: 40px; padding: 0 14px;
+    border-radius: 999px; border: 1px solid var(--border-default);
+    background: var(--surface-raised); color: var(--text-primary);
+    font-size: var(--fs-small); text-decoration: none;
+  }
+  .chip:hover { border-color: var(--accent); }
+  .quick { display: grid; gap: 8px; margin-top: var(--space-6); }
+  .quick a { color: var(--accent); text-decoration: none; padding: 8px 0; }
 
   .grid {
     display: grid;

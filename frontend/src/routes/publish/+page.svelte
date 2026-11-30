@@ -102,7 +102,7 @@
   let deleting = $state<number | null>(null);
   async function remove(rel: Release) {
     const confirmed = confirm(
-      `Ștergi definitiv „${seriesName(rel)}” — ${numLabel(rel)}?\n\n` +
+      `Ștergi definitiv „${seriesName(rel)}”, ${numLabel(rel)}?\n\n` +
         'Traducerea, videoul și fișierele din staging dispar. Nu se poate anula.'
     );
     if (!confirmed) return;
@@ -372,7 +372,7 @@
       c.seriesTitle = r.data.title;
       c.manualOpen = false;
       c.malResults = [];
-      toast.success(`Serie creată: ${r.data.title}. Poster + descriere completă — din pagina seriei.`);
+      toast.success(`Serie creată: ${r.data.title}. Posterul și descrierea completă le adaugi din pagina seriei.`);
     } catch (err) {
       toast.error(errMsg(err, 'Crearea seriei a eșuat.'));
     } finally {
@@ -418,7 +418,7 @@
   }
 
   const steps = [
-    'Verificatorul aprobă release-ul — apare aici.',
+    'Verificatorul aprobă release-ul și apare aici.',
     'Confirmi seria și episodul; dacă seria lipsește, o cauți pe MAL după titlu și o imporți pe loc.',
     'Atașezi sursele video (oricâte; poți și mai târziu, din Admin → Catalog).',
     'Publici: episodul se creează și subtitrarea RO intră live.'
@@ -443,7 +443,7 @@
         <h1>Publicare</h1>
         <p class="sub">
           Release-urile aprobate de verificatori. Confirmi seria și episodul, atașezi sursa,
-          apoi le publici — abia atunci ajung pe site.
+          apoi le publici. Abia atunci ajung pe site.
         </p>
       </div>
     </header>
@@ -490,7 +490,7 @@
                   <span class="poster" style={poster(rel)}></span>
                   <div class="p-main">
                     <span class="p-title">
-                      {seriesName(rel)} <span class="dim">— {numLabel(rel)}</span>
+                      {seriesName(rel)} <span class="dim">· {numLabel(rel)}</span>
                     </span>
                     <span class="p-meta">
                       tradus de <Person name={rel.uploaderName} /> ·
@@ -499,7 +499,7 @@
                       · {reltime(rel.updatedAt)}
                     </span>
                     {#if !rel.animeId && !rel.mangaId}
-                      <span class="pill warn">serie propusă — nu există încă în catalog</span>
+                      <span class="pill warn">serie propusă, nu există încă în catalog</span>
                     {/if}
                   </div>
                   <a class="preview" href="/verify/{rel.id}">{rel.medium === 'manga' ? 'vezi paginile →' : 'vezi replicile →'}</a>
@@ -625,7 +625,7 @@
                             <textarea rows="3" bind:value={c.mSyn} placeholder="Poți completa și mai târziu, din pagina seriei…"></textarea>
                           </div>
                           <div class="f-row man-foot">
-                            <span class="mal-hint">Fără identitate MAL — se poate lega mai târziu. Posterul îl încarci din pagina seriei.</span>
+                            <span class="mal-hint">Fără identitate MAL, se poate lega mai târziu. Posterul îl încarci din pagina seriei.</span>
                             <button class="btn fill sm" disabled={c.creating || !c.mTitle.trim()} onclick={() => createManual(rel.id)}>
                               {c.creating ? 'Se creează…' : 'Creează seria'}
                             </button>
@@ -676,7 +676,7 @@
                           <div class="hs-fill" style="width: {Math.max(2, hs.progress * 100)}%"></div>
                           <span>{Math.round(hs.progress * 100)}%</span>
                         </div>
-                        <p class="dl-note">Continuă pe server — poți închide pagina.</p>
+                        <p class="dl-note">Continuă pe server, poți închide pagina.</p>
                         <button class="dl-btn" type="button" disabled={hardsubBusy === rel.id} onclick={() => stopHardsub(rel)}>
                           {hardsubBusy === rel.id ? '…' : '■ Oprește embedul'}
                         </button>
@@ -734,7 +734,7 @@
                       {c.medium === 'manga'
                         ? 'paginile din staging intră live pe capitol la publicare'
                         : c.sources.some((s) => s.kind === 'extract' && s.url.trim())
-                          ? 'sursă directă — subtitrarea RO va merge în player-ul nostru'
+                          ? 'sursă directă, subtitrarea RO va merge în player-ul nostru'
                           : 'subtitrarea RO intră live pe episod la publicare'}
                     </span>
                     <button class="btn fill" disabled={c.busy || !c.seriesId} onclick={() => publish(rel)}>
@@ -763,7 +763,7 @@
               {#each published.slice(0, 6) as rel (rel.id)}
                 <div class="prow">
                   <span class="pill ok">publicat</span>
-                  <span class="pr-title">{seriesName(rel)} <span class="dim">— {numLabel(rel)}</span></span>
+                  <span class="pr-title">{seriesName(rel)} <span class="dim">· {numLabel(rel)}</span></span>
                   <span class="pr-meta">de <Person name={rel.uploaderName} /> · {reltime(rel.updatedAt)}</span>
                   {#if rel.animeId}
                     <a class="pr-link" href="/anime/{rel.animeId}">vezi pe site →</a>
@@ -801,7 +801,7 @@
             </div>
           {/each}
           <p class="r-note">
-            Traducătorii nu importă titluri — tu legi release-ul de seria corectă, ca în catalog
+            Traducătorii nu importă titluri. Tu legi release-ul de seria corectă, ca în catalog
             să nu apară dubluri sau titluri greșite.
           </p>
         </section>

@@ -95,7 +95,7 @@
     </div>
   {:else if isSelf}
     <p class="muted">
-      Nicio notă încă — dă stele unui titlu din
+      Nicio notă încă. Dă stele unui titlu din
       <a class="inline-link" href="/istoric">istoricul tău</a> și apare aici.
     </p>
   {:else}

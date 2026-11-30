@@ -105,7 +105,7 @@
       <span class="wordmark">Anime<span class="dot">·</span>Kage</span>
     </div>
     <h1>Creează cont</h1>
-    <p class="sub">Liste de vizionare, evaluări și discuții — totul în română.</p>
+    <p class="sub">Liste de vizionare, evaluări și discuții, totul în română.</p>
 
     <form onsubmit={submit}>
       {#if inviteOnly}

@@ -16,10 +16,10 @@ type Rarity struct {
 	Code    string
 	Name    string // Romanian, as shown in Discord
 	MinFavs int
-	Weight  int    // relative draw chance
-	Colour  int    // embed side bar
-	Stars   int    // shown as ★, because a word alone does not rank at a glance
-	DupXP   int    // converting a duplicate pays this
+	Weight  int // relative draw chance
+	Colour  int // embed side bar
+	Stars   int // shown as ★, because a word alone does not rank at a glance
+	DupXP   int // converting a duplicate pays this
 	DupGold int
 }
 

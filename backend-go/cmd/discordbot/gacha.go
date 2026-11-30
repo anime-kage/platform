@@ -147,7 +147,12 @@ func (b *bot) drawAndShow(s *discordgo.Session, i *discordgo.InteractionCreate,
 			Name:  "Duplicat",
 			Value: fmt.Sprintf("Ai deja această carte, %d copii în total.", copies),
 		})
+		// The drawer's Discord id rides in the button, so only they can choose:
+		// the card is posted in the open channel, where anyone can click.
 		id := strconv.Itoa(card.MalCharID)
+		if du := interactionUser(i); du != nil {
+			id += ":" + du.ID
+		}
 		components = []discordgo.MessageComponent{discordgo.ActionsRow{
 			Components: []discordgo.MessageComponent{
 				discordgo.Button{
@@ -167,14 +172,33 @@ func (b *bot) drawAndShow(s *discordgo.Session, i *discordgo.InteractionCreate,
 	if paidFor > 0 {
 		embed.Footer.Text = fmt.Sprintf("%s · plătit %d gold", embed.Footer.Text, paidFor)
 	}
-	kind := discordgo.InteractionResponseChannelMessageWithSource
+	// A paid draw arrives as a click on the private offer message. Answering it
+	// in place used to hide the card as well, because that message is ephemeral:
+	// the free draw was public and every paid one after it was visible only to
+	// the buyer. What has to stay private is the price, not the pull, so the two
+	// are split. The offer is still edited (with its buttons removed, so the
+	// price cannot be clicked twice) and the card is posted to the room.
 	if i.Type == discordgo.InteractionMessageComponent {
-		// The paid draw answers the offer message, replacing the buttons so the
-		// price cannot be clicked twice.
-		kind = discordgo.InteractionResponseUpdateMessage
+		if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+			Type: discordgo.InteractionResponseUpdateMessage,
+			Data: &discordgo.InteractionResponseData{
+				Content:    fmt.Sprintf("Ai plătit **%d gold**. Cartea e în canal.", paidFor),
+				Embeds:     []*discordgo.MessageEmbed{},
+				Components: []discordgo.MessageComponent{},
+			},
+		}); err != nil {
+			slog.Error("gacha: confirm payment", "err", err)
+		}
+		if _, err := s.ChannelMessageSendComplex(i.ChannelID, &discordgo.MessageSend{
+			Embeds:     []*discordgo.MessageEmbed{embed},
+			Components: components,
+		}); err != nil {
+			slog.Error("gacha: post paid card", "err", err)
+		}
+		return
 	}
 	if err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: kind,
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
 		Data: &discordgo.InteractionResponseData{
 			Content:    "",
 			Embeds:     []*discordgo.MessageEmbed{embed},
@@ -201,6 +225,12 @@ func (b *bot) onGachaButton(s *discordgo.Session, i *discordgo.InteractionCreate
 	}
 	keep := strings.HasPrefix(data, gachaKeepID)
 	raw := strings.TrimPrefix(strings.TrimPrefix(data, gachaKeepID), gachaConvertID)
+	// "<char>:<drawer's Discord id>"; cards posted before November 2026 carry
+	// only "<char>", and for those the spare-copy check below is the guard.
+	owner := ""
+	if k := strings.IndexByte(raw, ':'); k >= 0 {
+		raw, owner = raw[:k], raw[k+1:]
+	}
 	charID, err := strconv.Atoi(raw)
 	if err != nil {
 		return
@@ -209,35 +239,74 @@ func (b *bot) onGachaButton(s *discordgo.Session, i *discordgo.InteractionCreate
 	if du == nil {
 		return
 	}
+	if owner != "" && du.ID != owner {
+		reply(s, i, "Doar cel care a tras cartea poate alege.")
+		return
+	}
 	userID, _, err := b.repo.UserByDiscordID(ctx, du.ID)
 	if err != nil {
 		return
 	}
 
 	if keep {
-		editReply(s, i, "Ai păstrat duplicatul pentru schimb.")
+		resolveDuplicate(s, i, "Ai păstrat duplicatul pentru schimb.", "Păstrat pentru schimb.")
 		return
 	}
 
-	// Drop the spare first. If the award then fails the player has lost a copy
-	// for nothing, so the order is deliberate the other way round: award, then
-	// drop only if that succeeded.
 	favs, err := b.repo.CharacterFavourites(ctx, charID)
 	if err != nil {
 		return
 	}
 	rarity := games.RarityFor(favs)
+	// The spare goes first, and only a real spare: DropCard refuses below one
+	// copy. Awarding first paid out to anyone who clicked, spare or not, and a
+	// second click paid twice. If the award then fails, the copy goes back.
+	if err := b.repo.DropCard(ctx, userID, charID); err != nil {
+		if !errors.Is(err, repo.ErrNotFound) {
+			slog.Error("gacha: drop duplicate", "user", userID, "err", err)
+		}
+		reply(s, i, "Nu mai ai un duplicat din cartea asta.")
+		return
+	}
 	if err := b.repo.AwardXPGold(ctx, userID, rarity.DupXP, rarity.DupGold,
 		"gacha_duplicate", strconv.Itoa(charID)); err != nil {
 		slog.Error("gacha: award duplicate", "user", userID, "err", err)
-		editReply(s, i, "Nu am putut acorda XP-ul. Duplicatul e încă la tine.")
+		if _, err := b.repo.AddCard(ctx, userID, charID); err != nil {
+			slog.Error("gacha: give back duplicate", "user", userID, "char", charID, "err", err)
+		}
+		reply(s, i, "Nu am putut acorda XP-ul. Duplicatul e încă la tine.")
 		return
 	}
-	if err := b.repo.DropCard(ctx, userID, charID); err != nil {
-		slog.Error("gacha: drop duplicate", "user", userID, "err", err)
+	resolveDuplicate(s, i,
+		fmt.Sprintf("Ai transformat duplicatul în **%d XP** și **%d gold**.", rarity.DupXP, rarity.DupGold),
+		fmt.Sprintf("Transformat în %d XP și %d gold.", rarity.DupXP, rarity.DupGold))
+}
+
+// resolveDuplicate answers the choice on the card itself. The card stays, so
+// everyone can still see what was drawn; the text above it says what was done,
+// the card's "Duplicat" line records it, and the buttons go so it cannot be
+// chosen twice. (An update that left the embeds out sent them as null, which
+// Discord reads as "remove": that is how the card used to disappear.)
+func resolveDuplicate(s *discordgo.Session, i *discordgo.InteractionCreate, msg, outcome string) {
+	var embeds []*discordgo.MessageEmbed
+	if i.Message != nil {
+		embeds = i.Message.Embeds
 	}
-	editReply(s, i, fmt.Sprintf("Ai transformat duplicatul în **%d XP** și **%d gold**.",
-		rarity.DupXP, rarity.DupGold))
+	for _, e := range embeds {
+		for _, f := range e.Fields {
+			if f.Name == "Duplicat" {
+				f.Value = outcome
+			}
+		}
+	}
+	_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseUpdateMessage,
+		Data: &discordgo.InteractionResponseData{
+			Content:    msg,
+			Embeds:     embeds,
+			Components: []discordgo.MessageComponent{},
+		},
+	})
 }
 
 func reply(s *discordgo.Session, i *discordgo.InteractionCreate, msg string) {
@@ -253,7 +322,6 @@ func editReply(s *discordgo.Session, i *discordgo.InteractionCreate, msg string)
 		Data: &discordgo.InteractionResponseData{Content: msg, Components: []discordgo.MessageComponent{}},
 	})
 }
-
 
 // inChannel keeps a game in its own room.
 //

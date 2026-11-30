@@ -36,7 +36,9 @@ services:
     build:
       context: ./backend-go
       dockerfile: Dockerfile
-    container_name: anime-kage-backend-staging
+    # No container_name: a zero-downtime swap runs a second copy next to this one
+    # for a few seconds (scripts/rollout.sh), and a fixed name allows only one.
+    # nginx reaches it by the service name, which covers every copy.
     environment:
       - DATABASE_URL=postgresql://${DB_USER:-staging_user}:${DB_PASSWORD}@postgres-staging:5432/${DB_NAME:-anime_kage_staging}
       # MUST differ from production. A shared secret would make a token minted
@@ -50,6 +52,17 @@ services:
       # sending it, so a password-reset test can never email a real member.
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       - GIPHY_API_KEY=${GIPHY_API_KEY}
+      # MyAnimeList's official API. Optional: unset just means the source is
+      # skipped. It matters when Jikan is degraded, because Jikan is an
+      # unofficial scraper of MAL and caches per entry, so it 504s on series
+      # this returns instantly.
+      - MAL_CLIENT_ID=${MAL_CLIENT_ID:-}
+      # the automatic episode pipeline (backend-go/internal/handler/auto.go)
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - TRANSLATE_MODEL=${TRANSLATE_MODEL:-}
+      - STREAMTAPE_LOGIN=${STREAMTAPE_LOGIN:-}
+      - STREAMTAPE_KEY=${STREAMTAPE_KEY:-}
+      - AUTO_PIPELINE=${AUTO_PIPELINE:-false}
       - CONTENT_HOSTS=${CONTENT_HOSTS}
       - TRANSLATOR_RELEASE_CAP=${TRANSLATOR_RELEASE_CAP:-10}
     volumes:
@@ -73,7 +86,9 @@ services:
       dockerfile: Dockerfile
       args:
         - VITE_API_URL=${PUBLIC_URL}
-    container_name: anime-kage-frontend-staging
+    # No container_name: a zero-downtime swap runs a second copy next to this one
+    # for a few seconds (scripts/rollout.sh), and a fixed name allows only one.
+    # nginx reaches it by the service name, which covers every copy.
     environment:
       - API_URL=http://backend-staging:3000
       - ADDRESS_HEADER=x-forwarded-for
@@ -117,6 +132,8 @@ services:
       - DISCORD_UNLIMITED_IDS=${DISCORD_UNLIMITED_IDS}
       - DISCORD_GACHA_CHANNEL_ID=${DISCORD_GACHA_CHANNEL_ID}
       - DISCORD_HUNT_CHANNEL_ID=${DISCORD_HUNT_CHANNEL_ID}
+      # a card per published release; empty = off (cmd/discordbot/releases.go)
+      - DISCORD_RELEASES_CHANNEL_ID=${DISCORD_RELEASES_CHANNEL_ID:-}
       - PUBLIC_URL=${PUBLIC_URL:-https://staging.anime-kage.ro}
       - INVITE_TTL=${INVITE_TTL:-7d}
       - INVITE_QUOTA_WINDOW=${INVITE_QUOTA_WINDOW:-24h}
@@ -153,12 +170,18 @@ networks:
   # the production project can reach the staging database at all.
   internal:
 
-  # Production's network, joined as EXTERNAL so `down` can never remove it —
-  # this is how nginx reaches staging. Service names are suffixed `-staging`
-  # because Compose registers the SERVICE NAME as an alias on every network it
-  # joins: plain `postgres` here resolved round-robin between staging's database
-  # and PRODUCTION's, and the only thing that stopped a cross-connection was the
-  # passwords differing.
+  # How nginx reaches staging: a network holding only nginx and staging's two
+  # web containers. Staging used to join production's own network for this,
+  # which put both sites in one pool of addresses: Docker hands a freed address
+  # to the next container that starts, and nginx caches addresses, so for a few
+  # seconds after a restart one site's traffic could reach the other (seen on
+  # 26 Sep as a staging backend inheriting the staging frontend's address). It
+  # also let staging reach production's containers, database included, and
+  # earlier a plain `postgres` resolved to either site's database at random,
+  # which is why service names here keep their `-staging` suffix.
+  #
+  # EXTERNAL so a staging `down` can never remove it from under nginx. Created
+  # once with: docker network create anime-kage-staging-edge
   web:
-    name: anime-kage_default
+    name: anime-kage-staging-edge
     external: true

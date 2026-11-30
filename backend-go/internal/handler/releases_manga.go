@@ -289,7 +289,7 @@ func (h *Handler) publishMangaRelease(w http.ResponseWriter, r *http.Request, re
 		if rel.ProposedTitle != nil {
 			title = " („" + *rel.ProposedTitle + "”)"
 		}
-		httpx.Error(w, http.StatusBadRequest, "Release-ul nu are încă o serie în catalog"+title+" — importă titlul din MAL și alege-l la publicare")
+		httpx.Error(w, http.StatusBadRequest, "Release-ul nu are încă o serie în catalog"+title+". Importă titlul din MAL și alege-l la publicare")
 		return
 	}
 	chapNum := 0.0
@@ -375,7 +375,7 @@ func (h *Handler) publishMangaRelease(w http.ResponseWriter, r *http.Request, re
 	h.removeStaging(rel.ID)
 
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"message":   "Publicat — capitolul e live cu paginile proprii",
+		"message":   "Publicat: capitolul e live cu paginile proprii",
 		"chapterId": ch.ID,
 		"mangaId":   *mangaID,
 	})

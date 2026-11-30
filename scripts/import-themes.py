@@ -15,6 +15,9 @@ buys puzzles that are not guessable.
 AnimeThemes asks for civility rather than publishing a hard limit, so this waits
 BUFFER seconds between calls. A full catalogue pass therefore takes hours, which
 is fine for a job nothing is waiting on.
+
+Afterwards run import-theme-backups.py, which gives each new song a second
+source for when AnimeThemes is down.
 """
 import json, os, sys, time, urllib.parse, urllib.request
 

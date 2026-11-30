@@ -152,6 +152,18 @@ func (c *Client) get(endpoint string, out any) error {
 			return err
 		}
 		req.Header.Set("User-Agent", "Anime-Kage/1.0.0")
+		// Alternate the encoding between attempts, because Jikan's gateway
+		// caches a separate variant per Accept-Encoding and, while degraded,
+		// serves 504 for whichever variant is cold. Measured on the same entry
+		// seconds apart: MF Ghost 3rd Season (60602) answers 200 to identity
+		// and 504 to gzip, while Saint Seiya (1254) does the exact opposite.
+		// Asking with only one encoding therefore loses entries that are
+		// perfectly available under the other. net/http adds (and transparently
+		// decompresses) gzip only when this header is unset, so leaving it
+		// alone is the gzip attempt and setting identity is the plain one.
+		if attempt%2 == 1 {
+			req.Header.Set("Accept-Encoding", "identity")
+		}
 
 		resp, err := c.http.Do(req)
 		if err != nil {

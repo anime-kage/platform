@@ -10,9 +10,9 @@ const HuntCooldown = 4 * time.Hour
 
 // Find is one possible outcome of a treasure hunt.
 type Find struct {
-	Weight  int
-	Name    string
-	Emoji   string
+	Weight int
+	Name   string
+	Emoji  string
 	// Art is a path under the site's static arcade folder, so the hunt reuses
 	// the badge set that already exists rather than inventing a second visual
 	// language for the same currency.

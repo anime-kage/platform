@@ -68,6 +68,37 @@ function createNotifStore() {
     }
   }
 
+  // Deleting is optimistic like marking read: the row goes at once, and a
+  // failed request brings the list back from the server.
+  async function remove(id: number) {
+    update((s) => {
+      const gone = s.items.find((n) => n.id === id);
+      return {
+        ...s,
+        items: s.items.filter((n) => n.id !== id),
+        unread: gone?.unread ? Math.max(0, s.unread - 1) : s.unread
+      };
+    });
+    try {
+      await api.deleteNotification(id);
+    } catch {
+      load();
+    }
+  }
+
+  async function clear(onlyRead: boolean) {
+    update((s) => ({
+      ...s,
+      items: onlyRead ? s.items.filter((n) => n.unread) : [],
+      unread: onlyRead ? s.unread : 0
+    }));
+    try {
+      await api.deleteNotifications(onlyRead);
+    } catch {
+      load();
+    }
+  }
+
   // Begin polling the unread count. Idempotent — safe to call on every login.
   function start() {
     if (!browser || timer) return;
@@ -83,7 +114,7 @@ function createNotifStore() {
     set(empty);
   }
 
-  return { subscribe, load, refreshCount, markAllRead, markRead, start, stop };
+  return { subscribe, load, refreshCount, markAllRead, markRead, remove, clear, start, stop };
 }
 
 export const notifications = createNotifStore();

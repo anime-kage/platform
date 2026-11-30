@@ -119,7 +119,7 @@ func (h *Handler) remuxRelease(ctx context.Context, job *repo.RemuxJob, prog *ha
 		src = filepath.Join(h.cfg.StagingDir, filepath.FromSlash(*job.StagingPath))
 	}
 
-	if err := subs.RemuxToMP4(ctx, src, outPath, prog.set); err != nil {
+	if err := subs.RemuxToMP4(ctx, src, outPath, job.Encode, h.releaseAudioLang(ctx, job.ReleaseID), prog.set); err != nil {
 		// A half-written MP4 is worse than none: the release would be repointed at
 		// a truncated file that plays for ten seconds and stops.
 		_ = os.Remove(outPath)
@@ -143,9 +143,9 @@ func (h *Handler) remuxRelease(ctx context.Context, job *repo.RemuxJob, prog *ha
 		return nil
 	}
 
-	// R2: upload the MP4 beside the MKV, repoint, then delete the MKV.
+	// R2: upload the MP4 beside the source, repoint, then delete the source.
 	oldKey := *job.R2Key
-	newKey := strings.TrimSuffix(oldKey, filepath.Ext(oldKey)) + ".mp4"
+	newKey := remuxedKey(oldKey, time.Now())
 	f, err := os.Open(outPath)
 	if err != nil {
 		return fmt.Errorf("open remuxed video: %w", err)
@@ -164,6 +164,11 @@ func (h *Handler) remuxRelease(ctx context.Context, job *repo.RemuxJob, prog *ha
 		// on the prefix reclaims it, and deleting it here could race a retry.
 		return fmt.Errorf("repoint r2 key: %w", err)
 	}
+	if newKey == oldKey {
+		// remuxedKey never returns the source's own key; this guards the delete
+		// below against that ever changing, because it would destroy the video.
+		return nil
+	}
 	if err := h.storage.Delete(ctx, oldKey); err != nil {
 		// Not fatal — the release is already correct, this is only space.
 		slog.Warn("delete source mkv after remux", "release", job.ReleaseID, "key", oldKey, "err", err)
@@ -178,6 +183,8 @@ type remuxView struct {
 	Progress float64 `json:"progress"`
 	Position int     `json:"position"`
 	Error    string  `json:"error,omitempty"`
+	// Encode: this job converts the video (or did), rather than only rewrapping.
+	Encode bool `json:"encode"`
 }
 
 // GET /api/releases/{id}/remux — state + progress, for polling.
@@ -205,6 +212,7 @@ func (h *Handler) remuxStatus(w http.ResponseWriter, r *http.Request) {
 		view.State = *st.State
 	}
 	view.Position = st.Position
+	view.Encode = st.Encode
 	if st.Error != nil {
 		view.Error = *st.Error
 	}
@@ -214,4 +222,48 @@ func (h *Handler) remuxStatus(w http.ResponseWriter, r *http.Request) {
 		view.Progress = 1
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"data": view})
+}
+
+// remuxedKey names the bucket object a rewrap writes. Normally the source with
+// an .mp4 extension. A conversion requested from the editor reads a file that
+// is already .mp4, and reusing its name would upload the result over the source
+// and then delete "the old key": the only copy of the episode. Such a result
+// gets a name of its own.
+func remuxedKey(oldKey string, now time.Time) string {
+	base := strings.TrimSuffix(oldKey, filepath.Ext(oldKey))
+	if key := base + ".mp4"; key != oldKey {
+		return key
+	}
+	return base + "-" + strconv.FormatInt(now.Unix(), 36) + ".mp4"
+}
+
+// POST /api/releases/{id}/remux: convert the video so every browser can play
+// the preview. The editor offers it when its own player fails on the file.
+// Answers with the same status the GET polls, so the page can start showing
+// progress at once; pressing it again while queued or running changes nothing.
+func (h *Handler) requestPreviewConversion(w http.ResponseWriter, r *http.Request) {
+	rel := h.loadRelease(w, r)
+	if rel == nil {
+		return
+	}
+	if !subs.HasFFmpeg() {
+		httpx.Error(w, http.StatusServiceUnavailable, "Conversia nu este disponibilă pe server acum.")
+		return
+	}
+	if _, err := h.repo.QueueRemuxEncode(r.Context(), rel.ID); err != nil {
+		httpx.Internal(w, "queue preview conversion", err)
+		return
+	}
+	h.remuxStatus(w, r)
+}
+
+// releaseAudioLang is the audio a release keeps ("" = Japanese, see
+// subs/audio.go). A failed lookup falls back to Japanese: the usual case.
+func (h *Handler) releaseAudioLang(ctx context.Context, releaseID int) string {
+	lang, err := h.repo.ReleaseAudioLang(ctx, releaseID)
+	if err != nil {
+		slog.Warn("release audio language", "release", releaseID, "err", err)
+		return ""
+	}
+	return lang
 }

@@ -222,7 +222,7 @@ func (h *Handler) episodeSubtitleSRT(w http.ResponseWriter, r *http.Request) {
 	// only our own uploaded tracks live on disk and can be converted here
 	relPath := strings.TrimPrefix(sub.URL, "/uploads/")
 	if relPath == sub.URL {
-		httpx.Error(w, http.StatusBadRequest, "Subtitrarea e găzduită extern — deschide direct: "+sub.URL)
+		httpx.Error(w, http.StatusBadRequest, "Subtitrarea e găzduită extern. Deschide direct: "+sub.URL)
 		return
 	}
 	data, err := os.ReadFile(filepath.Join(h.cfg.UploadsDir, filepath.FromSlash(relPath)))

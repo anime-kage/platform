@@ -223,7 +223,7 @@ const (
 	// on, so the round was already harder than it looked. Twelve also leaves
 	// the posters room to be large enough to recognise, which is most of how a
 	// player actually spots a group.
-	GroupSize = 3 // titles per group
+	GroupSize  = 3 // titles per group
 	GroupTiles = GroupCount * GroupSize
 	// Mistakes allowed before the round ends. Four is the familiar number and
 	// it leaves room to be wrong about the group you were least sure of.
@@ -335,4 +335,44 @@ func GroupNearMiss(sub []int, answer [][]int) int {
 		}
 	}
 	return best
+}
+
+// ── Mai mult sau mai puțin ──────────────────────────────────────────────────
+
+// An endless run: two series, which scored higher on MAL. Unlike every other
+// mode it is not a daily, so the rewards need a ceiling of their own.
+//
+// The numbers come from what the economy actually pays. Measured over a week,
+// solving a daily puzzle averaged 51 gold and an active player earned about 182
+// gold a day. An uncapped endless mode would dwarf both: at 3 gold a question,
+// two hundred questions is a thousand gold, five times the daily ceiling, and
+// every other game stops being worth opening.
+//
+// So the cap is roughly one puzzle's worth. Past it the streak and the best
+// score still count -- the run stays worth playing, it just stops paying.
+const (
+	HiloGoldPerCorrect = 3
+	HiloXPPerCorrect   = 8
+	HiloDailyGoldCap   = 60
+	// XP moves faction rank, which is identity rather than purchasing power, so
+	// it can be looser than gold without distorting anything.
+	HiloDailyXPCap = 150
+)
+
+// HiloAward is what one correct answer pays, given what the player has already
+// banked today. Returns zeros once the caps are reached.
+func HiloAward(earnedGold, earnedXP int) (xp, gold int) {
+	if earnedGold < HiloDailyGoldCap {
+		gold = HiloGoldPerCorrect
+		if earnedGold+gold > HiloDailyGoldCap {
+			gold = HiloDailyGoldCap - earnedGold
+		}
+	}
+	if earnedXP < HiloDailyXPCap {
+		xp = HiloXPPerCorrect
+		if earnedXP+xp > HiloDailyXPCap {
+			xp = HiloDailyXPCap - earnedXP
+		}
+	}
+	return xp, gold
 }

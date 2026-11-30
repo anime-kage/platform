@@ -20,7 +20,7 @@
     <div>
       <p class="kick">Anime-Kage</p>
       <h1>Știri & anunțuri</h1>
-      <p class="sub">Tot ce anunță echipa — funcții noi, reguli, mentenanță.</p>
+      <p class="sub">Tot ce anunță echipa: funcții noi, reguli, mentenanță.</p>
     </div>
     <span class="kicker">{data.posts.length} {data.posts.length === 1 ? 'anunț' : 'anunțuri'}</span>
   </header>

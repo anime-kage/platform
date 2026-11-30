@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { wrappedAvailable, wrappedSeen, markWrappedSeen, wrappedStoryOpen, wrappedEligible, loadWrappedEligibility } from '$lib/wrapped';
+  import WrappedStory from '$lib/components/WrappedStory.svelte';
   import '$lib/styles/tokens.css';
   import '$lib/styles/base.css';
   import { onMount } from 'svelte';
@@ -11,6 +13,12 @@
   import Footer from '$lib/components/Footer.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import ChatPanel from '$lib/components/ChatPanel.svelte';
+  import MobileNav from '$lib/components/MobileNav.svelte';
+  import HalloweenDecor from '$lib/components/HalloweenDecor.svelte';
+  import ChristmasDecor from '$lib/components/ChristmasDecor.svelte';
+  import CompanionBuddy from '$lib/components/CompanionBuddy.svelte';
+  import { activeCompanion, buddyHidden, refreshCompanion } from '$lib/stores/companion';
+  import { theme } from '$lib/stores/theme';
 
   let { children } = $props();
 
@@ -32,10 +40,32 @@
   const CHAT_FREE: string[] = [];
   const chatHidden = $derived(CHAT_FREE.some((r) => page.url.pathname.startsWith(r)));
   const chatDocked = $derived(auth.isAuthenticated && $chatOpen && !chatHidden);
+  // The Halloween ghosts and bats and the Christmas snow stay off the anime and
+  // episode pages, where they moved about beside the player, and the Pokémon
+  // sits still there.
+  const stillDecor = $derived((page.route.id ?? '').startsWith('/anime/[id]'));
 
 
   onMount(async () => {
     await authStore.init();
+  });
+
+  // Anime-Kage Wrapped opens by itself once, over the page: the first time a
+  // member lands on /home while it is offered (right after logging in,
+  // usually). Only on /home, so a shared link to anything else is never
+  // interrupted.
+  // Only for members with enough watching this year (lib/wrapped.ts).
+  $effect(() => {
+    const u = auth.user;
+    if (u && wrappedAvailable(u.role, page.url.hostname)) loadWrappedEligibility(u.id);
+  });
+  $effect(() => {
+    const u = auth.user;
+    if (!u || page.url.pathname !== '/home') return;
+    if (!wrappedAvailable(u.role, page.url.hostname) || wrappedSeen(u.id)) return;
+    if ($wrappedEligible !== true) return;
+    markWrappedSeen(u.id);
+    wrappedStoryOpen.set(true);
   });
 
   // The site is invite-only, so a guest gets the landing page and the auth flow
@@ -60,7 +90,14 @@
     // redirecting during it would bounce a signed-in member on every cold load.
     if (auth.isLoading || auth.isAuthenticated) return;
     if (GUEST_PATHS.has(page.url.pathname)) return;
-    goto('/', { replaceState: true });
+    // a public series page (see anime/[id]/+page.server.ts)
+    if (page.data?.guest) return;
+    // a 404 stays a 404 (see +layout.server.ts); its page links home anyway
+    if (page.route.id === null) return;
+    // A member whose login ran out goes to the login form and returns to this
+    // page afterwards; a stranger still gets the front door.
+    const back = encodeURIComponent(page.url.pathname + page.url.search);
+    goto(auth.expired ? `/login?redirect=${back}` : '/', { replaceState: true });
   });
 
   // Poll the unread badge while signed in; tear it down on logout so a guest
@@ -68,6 +105,13 @@
   $effect(() => {
     if (auth.isAuthenticated) notifications.start();
     else notifications.stop();
+  });
+
+  // The member's Pokémon, walking along the bottom of the page. Members only:
+  // it never appears to a guest, or on a page a guest can see.
+  $effect(() => {
+    if (auth.isAuthenticated) refreshCompanion();
+    else activeCompanion.set(null);
   });
 </script>
 
@@ -78,7 +122,15 @@
   </main>
   <Footer />
   <Toast />
+  {#if $theme === 'halloween'}<HalloweenDecor still={stillDecor} />{/if}
+  {#if $theme === 'christmas'}<ChristmasDecor still={stillDecor} {chatDocked} />{/if}
+  {#if auth.isAuthenticated && $activeCompanion && !$buddyHidden}
+    <!-- the theme is in the key: the Christmas tree moves its starting point -->
+    {#key `${$activeCompanion.shown.id}-${$theme}`}<CompanionBuddy companion={$activeCompanion} still={stillDecor} />{/key}
+  {/if}
   <div class="chat-slot" class:chat-off={chatHidden}><ChatPanel /></div>
+  <MobileNav />
+  {#if $wrappedStoryOpen && auth.isAuthenticated && $wrappedEligible}<WrappedStory />{/if}
 </div>
 
 <style>

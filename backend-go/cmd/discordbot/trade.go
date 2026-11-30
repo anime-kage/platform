@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	tradeCommand  = "schimb"
-	tradeDesc     = "Schimbă un duplicat cu alt jucător"
-	tradeOptUser  = "utilizator"
-	tradeOptGive  = "ofer"
-	tradeOptWant  = "cer"
-	tradeAcceptID = "trade:ok:"
+	tradeCommand   = "schimb"
+	tradeDesc      = "Schimbă un duplicat cu alt jucător"
+	tradeOptUser   = "utilizator"
+	tradeOptGive   = "ofer"
+	tradeOptWant   = "cer"
+	tradeAcceptID  = "trade:ok:"
 	tradeDeclineID = "trade:no:"
 )
 

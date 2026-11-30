@@ -133,7 +133,7 @@
   </div>
 
   {#if locked}
-    <p class="locked-note">🔒 Subiectul e blocat — nu se mai pot trimite răspunsuri.</p>
+    <p class="locked-note">🔒 Subiectul e blocat, nu se mai pot trimite răspunsuri.</p>
   {:else if auth.isAuthenticated}
     <div class="composer">
       <textarea bind:value={draft} placeholder="Scrie un răspuns..." maxlength="8000"

@@ -6,6 +6,7 @@ package handler
 // deltas live there).
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -73,6 +74,35 @@ func (h *Handler) recordEpisodeView(w http.ResponseWriter, r *http.Request) {
 	// Nothing in the UI depends on it today; it makes the endpoint testable
 	// without reading the table.
 	httpx.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{"counted": first}})
+}
+
+// POST /api/episodes/{id}/view/time  (auth)
+//
+// The episode page reports how long it was open and in view since its last
+// report, about once a minute and once more on leaving. A report covers at most
+// a couple of minutes, so anything larger is refused rather than trusted: it
+// would be a client inventing time, not a page that went quiet.
+func (h *Handler) addEpisodeViewTime(w http.ResponseWriter, r *http.Request) {
+	id, ok := httpx.IntParam(chi.URLParam(r, "id"))
+	if !ok {
+		httpx.Error(w, http.StatusBadRequest, "Invalid episode ID")
+		return
+	}
+	var body struct {
+		Seconds int `json:"seconds"`
+	}
+	if err := httpx.Decode(r, &body); err != nil || body.Seconds < 1 || body.Seconds > 180 {
+		httpx.Error(w, http.StatusBadRequest, "seconds must be between 1 and 180")
+		return
+	}
+	u := middleware.UserFrom(r)
+	// Not cancelled with the request: the last report is sent as the page
+	// closes, and the browser does not wait for the answer.
+	if err := h.repo.AddEpisodeViewTime(context.WithoutCancel(r.Context()), u.UserID, id, body.Seconds); err != nil {
+		httpx.Internal(w, "episode view time", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type progressBody struct {

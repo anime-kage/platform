@@ -17,6 +17,9 @@ type RemuxJob struct {
 	// R2Key is set when the source lives in the bucket; the rewrap then reads it
 	// over https and writes the MP4 back under a new key.
 	R2Key *string
+	// Encode converts the video to 8-bit H.264 instead of copying it. Set only
+	// by an explicit request from the editor (QueueRemuxEncode).
+	Encode bool
 }
 
 // QueueRemux marks a release's video for rewrapping.
@@ -29,6 +32,7 @@ func (r *Repo) QueueRemux(ctx context.Context, releaseID int) (bool, error) {
 	tag, err := r.pool.Exec(ctx, `
 		UPDATE releases
 		SET remux_state = 'queued',
+		    remux_encode = false,
 		    remux_error = NULL,
 		    remux_queued_at = now(),
 		    remux_finished_at = NULL
@@ -36,6 +40,32 @@ func (r *Repo) QueueRemux(ctx context.Context, releaseID int) (bool, error) {
 		  AND medium = 'anime'
 		  AND (staging_path IS NOT NULL OR r2_key IS NOT NULL)
 		  AND (remux_state IS NULL OR remux_state = 'failed')`,
+		releaseID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// QueueRemuxEncode queues a conversion of a release's video to a format every
+// browser plays, at the editor's request when its preview would not play.
+//
+// Unlike QueueRemux it does run over a 'done' rewrap: the file that rewrap made
+// is exactly what is being converted. Not over one already converted (nothing
+// left to gain) or one queued or running (pressing twice must not queue twice).
+func (r *Repo) QueueRemuxEncode(ctx context.Context, releaseID int) (bool, error) {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE releases
+		SET remux_state = 'queued',
+		    remux_encode = true,
+		    remux_error = NULL,
+		    remux_queued_at = now(),
+		    remux_finished_at = NULL
+		WHERE id = $1
+		  AND medium = 'anime'
+		  AND (staging_path IS NOT NULL OR r2_key IS NOT NULL)
+		  AND (remux_state IS NULL OR remux_state = 'failed'
+		       OR (remux_state = 'done' AND NOT remux_encode))`,
 		releaseID)
 	if err != nil {
 		return false, err
@@ -56,7 +86,7 @@ func (r *Repo) ClaimNextRemux(ctx context.Context) (*RemuxJob, error) {
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
 		)
-		RETURNING id, staging_path, r2_key`).Scan(&job.ReleaseID, &job.StagingPath, &job.R2Key)
+		RETURNING id, staging_path, r2_key, remux_encode`).Scan(&job.ReleaseID, &job.StagingPath, &job.R2Key, &job.Encode)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
@@ -110,19 +140,21 @@ type RemuxState struct {
 	Error *string
 	// Position is 1-based among queued jobs; 0 when not queued.
 	Position int
+	// Encode: the job converts the video (queued/running), or did (done).
+	Encode bool
 }
 
 func (r *Repo) RemuxStatus(ctx context.Context, releaseID int) (*RemuxState, error) {
 	var s RemuxState
 	err := r.pool.QueryRow(ctx, `
-		SELECT r.remux_state, r.remux_error,
+		SELECT r.remux_state, r.remux_error, r.remux_encode,
 		       CASE WHEN r.remux_state = 'queued' THEN (
 		         SELECT count(*) FROM releases q
 		         WHERE q.remux_state = 'queued'
 		           AND q.remux_queued_at <= r.remux_queued_at
 		       ) ELSE 0 END AS position
 		FROM releases r WHERE r.id = $1`, releaseID).
-		Scan(&s.State, &s.Error, &s.Position)
+		Scan(&s.State, &s.Error, &s.Encode, &s.Position)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound

@@ -60,6 +60,12 @@ func TestFileHostEmbed(t *testing.T) {
 		// and the download page is what their dashboard shows you
 		{"https://playmogo.com/d/dckwz6z3qgbt", "https://playmogo.com/e/dckwz6z3qgbt"},
 		{"https://playmogo.com/e/dckwz6z3qgbt", "https://playmogo.com/e/dckwz6z3qgbt"},
+		// Streamtape: the share link is /v/{code}/{file name}; the player is /e/{code}
+		{"https://streamtape.com/v/9WWwjXjjA9hadg2/Steel-Ball-Run-JoJo-no-Kimyou-na-Bouken-ep-03.ro-hardsub.mp4",
+			"https://streamtape.com/e/9WWwjXjjA9hadg2"},
+		{"https://streamtape.com/e/9WWwjXjjA9hadg2", "https://streamtape.com/e/9WWwjXjjA9hadg2"},
+		{"https://streamtape.com/e/zKyzjjVzqzFobj/%5BAnime_Nexus%5D_Hyakkano_S3-_03_%5B1080p_RoSub%5D.mp4",
+			"https://streamtape.com/e/zKyzjjVzqzFobj"},
 	}
 	for _, tt := range tests {
 		if got := fileHostEmbed(tt.in); got != tt.want {

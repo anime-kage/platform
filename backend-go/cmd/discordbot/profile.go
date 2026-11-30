@@ -96,7 +96,7 @@ func (b *bot) onProfile(s *discordgo.Session, i *discordgo.InteractionCreate) {
 			{Name: "Progres", Value: collectionBar(p.Cards, p.CardTotal), Inline: true},
 			{Name: fmt.Sprintf("Insigne (%d)", len(p.Badges)), Value: badges, Inline: false},
 		},
-		Footer: &discordgo.MessageEmbedFooter{Text: "anime-kage.ro"},
+		Footer:    &discordgo.MessageEmbedFooter{Text: "anime-kage.ro"},
 		Timestamp: time.Now().Format(time.RFC3339),
 	}
 	if p.Faction != nil && *p.Faction != "" {

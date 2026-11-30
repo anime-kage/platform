@@ -27,7 +27,12 @@ type probeStream struct {
 	CodecName string `json:"codec_name"`
 	Tags      struct {
 		Language string `json:"language"`
+		Title    string `json:"title"`
 	} `json:"tags"`
+	Disposition struct {
+		Forced          int `json:"forced"`
+		HearingImpaired int `json:"hearing_impaired"`
+	} `json:"disposition"`
 }
 
 // HasFFmpeg reports whether ffmpeg and ffprobe are both on PATH, so callers can
@@ -51,24 +56,43 @@ func ExtractEmbedded(ctx context.Context, videoPath string) ([]Event, error) {
 	if err != nil {
 		return nil, err
 	}
-	idx, ok := pickStream(streams)
-	if !ok {
-		return nil, nil
+	// Every English text track is read and the dialogue one chosen (see
+	// chooseTrack); without English, the first text track as before.
+	cands := englishTracks(streams)
+	if len(cands) == 0 {
+		idx, ok := pickStream(streams)
+		if !ok {
+			return nil, nil
+		}
+		cands = []trackCandidate{{index: idx}}
 	}
-	out, err := extractStream(ctx, videoPath, idx)
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for i := range cands {
+		out, err := extractStream(ctx, videoPath, cands[i].index)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if strings.TrimSpace(string(out)) == "" {
+			continue
+		}
+		events, err := ParseSRT(out)
+		if err != nil {
+			continue
+		}
+		cands[i].events = dropDrawings(events) // vector shapes, not lines (drawing.go)
 	}
-	if strings.TrimSpace(string(out)) == "" {
-		return nil, nil
+	best := chooseTrack(cands)
+	if best < 0 {
+		return nil, lastErr
 	}
-	return ParseSRT(out)
+	return cands[best].events, nil
 }
 
 func probeSubs(ctx context.Context, path string) ([]probeStream, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error",
 		"-select_streams", "s",
-		"-show_entries", "stream=index,codec_name:stream_tags=language",
+		"-show_entries", "stream=index,codec_name:stream_tags=language,title:stream_disposition=forced,hearing_impaired",
 		"-of", "json", path).Output()
 	if err != nil {
 		return nil, fmt.Errorf("ffprobe: %w", err)

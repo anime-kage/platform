@@ -246,7 +246,7 @@
       </div>
     {/if}
     <p class="foot-note">
-      De aici promovezi un utilizator în echipă (caută-l, schimbă-i rolul) — membrii existenți
+      De aici promovezi un utilizator în echipă (caută-l, schimbă-i rolul). Membrii existenți
       se administrează din tabul Echipă.
     </p>
   </section>

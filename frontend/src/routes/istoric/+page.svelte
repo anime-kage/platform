@@ -223,7 +223,7 @@
   {:else}
     <div class="empty">
       <p class="empty-t">Nimic în istoric{status ? ' cu acest status' : ''}.</p>
-      <p class="empty-m">Începe ceva din watchlist — progresul tău apare aici, cu tot cu locul unde ai rămas.</p>
+      <p class="empty-m">Începe ceva din watchlist. Progresul tău apare aici, cu tot cu locul unde ai rămas.</p>
       <a class="btn fill" href="/lista">Vezi watchlistul →</a>
     </div>
   {/if}

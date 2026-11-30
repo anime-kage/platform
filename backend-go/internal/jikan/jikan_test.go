@@ -131,6 +131,40 @@ func newTestClient(handler http.Handler) (*Client, *httptest.Server) {
 	return c, srv
 }
 
+// A degraded Jikan serves 504 for whichever Accept-Encoding variant is cold,
+// so a client that only ever asks one way loses entries that are available the
+// other way. Modelled here as a server that 504s gzip and answers identity.
+func TestClientAlternatesAcceptEncoding(t *testing.T) {
+	if testing.Short() {
+		t.Skip("retry backoff sleeps; skipped with -short")
+	}
+	var seen []string
+	c, srv := newTestClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		enc := r.Header.Get("Accept-Encoding")
+		seen = append(seen, enc)
+		if enc != "identity" {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": jikanAnime{MalID: 7, Title: "ok"}})
+	}))
+	defer srv.Close()
+
+	a, err := c.AnimeByID(7)
+	if err != nil {
+		t.Fatalf("AnimeByID: %v (encodings tried: %v)", err, seen)
+	}
+	if a.MalID != 7 {
+		t.Errorf("MalID = %d, want 7", a.MalID)
+	}
+	if len(seen) < 2 {
+		t.Fatalf("only %d attempt(s) made: %v — the retry never varied the encoding", len(seen), seen)
+	}
+	if seen[0] == seen[1] {
+		t.Errorf("both attempts used %q; the encoding must alternate", seen[0])
+	}
+}
+
 func TestClientRetriesOn429(t *testing.T) {
 	if testing.Short() {
 		t.Skip("retry backoff sleeps; skipped with -short")

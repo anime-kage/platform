@@ -74,15 +74,15 @@ func translateErrorReason(err error) string {
 	e := strings.ToLower(err.Error())
 	switch {
 	case strings.Contains(e, "credit balance is too low"):
-		return "Fonduri Anthropic insuficiente — adaugă credit în contul Anthropic."
+		return "Fonduri Anthropic insuficiente. Adaugă credit în contul Anthropic."
 	case strings.Contains(e, "401"), strings.Contains(e, "authentication"), strings.Contains(e, "invalid x-api-key"):
 		return "Cheia ANTHROPIC_API_KEY e invalidă."
 	case strings.Contains(e, "rate limit"), strings.Contains(e, "429"):
-		return "Prea multe cereri către Anthropic — încearcă din nou peste un minut."
+		return "Prea multe cereri către Anthropic. Încearcă din nou peste un minut."
 	case strings.Contains(e, "not_found_error"), strings.Contains(e, "model:"):
 		return "Modelul de traducere nu e disponibil (verifică TRANSLATE_MODEL)."
 	default:
-		return "Traducerea automată a eșuat — vezi log-ul serverului."
+		return "Traducerea automată a eșuat. Vezi log-ul serverului."
 	}
 }
 
@@ -116,7 +116,7 @@ func (h *Handler) translateRelease(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(pending) == 0 {
-		httpx.Error(w, http.StatusBadRequest, "Nimic de tradus — toate replicile au deja text în română")
+		httpx.Error(w, http.StatusBadRequest, "Nimic de tradus: toate replicile au deja text în română")
 		return
 	}
 
@@ -176,12 +176,18 @@ func (h *Handler) translationStatusHandler(w http.ResponseWriter, r *http.Reques
 // and any failure reason on st (the editor polls it) and drops the uploader an
 // in-app notification when the run ends — done or failed — so a silent
 // background death (e.g. no Anthropic credit) can no longer go unnoticed.
+// uploaderID 0 tells no one (the automatic pipeline sends its own notices).
 func (h *Handler) runTranslation(releaseID, uploaderID int, label, seriesContext string, pending []translate.Line, st *translationStatus) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
 
 	start := time.Now()
 	link := fmt.Sprintf("/translate/%d", releaseID)
+	notify := func(body string) {
+		if uploaderID != 0 {
+			h.notify(context.Background(), uploaderID, "release", body, nil, &link)
+		}
+	}
 
 	for _, window := range translate.Windows(pending) {
 		lines, err := h.translator.TranslateWindow(ctx, seriesContext, window)
@@ -190,16 +196,14 @@ func (h *Handler) runTranslation(releaseID, uploaderID int, label, seriesContext
 			slog.Error("auto-translate window failed", "release", releaseID,
 				"filled", st.snapshot().Filled, "err", err)
 			st.finish(reason)
-			h.notify(context.Background(), uploaderID, "release",
-				"Traducerea automată pentru "+label+" a eșuat: "+reason, nil, &link)
+			notify("Traducerea automată pentru " + label + " a eșuat: " + reason)
 			return
 		}
 		for _, l := range lines {
 			if err := h.repo.FillEventRO(ctx, releaseID, l.Index, l.Text); err != nil {
 				slog.Error("auto-translate write failed", "release", releaseID, "idx", l.Index, "err", err)
-				st.finish("Scrierea traducerii a eșuat — încearcă din nou.")
-				h.notify(context.Background(), uploaderID, "release",
-					"Traducerea automată pentru "+label+" a eșuat.", nil, &link)
+				st.finish("Scrierea traducerii a eșuat. Încearcă din nou.")
+				notify("Traducerea automată pentru " + label + " a eșuat.")
 				return
 			}
 			st.addFilled(1)
@@ -209,6 +213,5 @@ func (h *Handler) runTranslation(releaseID, uploaderID int, label, seriesContext
 	filled := st.snapshot().Filled
 	slog.Info("auto-translate done", "release", releaseID, "filled", filled,
 		"of", len(pending), "took", time.Since(start).Round(time.Second))
-	h.notify(context.Background(), uploaderID, "release",
-		fmt.Sprintf("Traducerea automată pentru %s e gata — %d replici completate.", label, filled), nil, &link)
+	notify(fmt.Sprintf("Traducerea automată pentru %s e gata: %d replici completate.", label, filled))
 }

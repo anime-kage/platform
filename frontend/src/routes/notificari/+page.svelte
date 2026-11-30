@@ -25,6 +25,17 @@
     notifications.load();
   });
 
+  const readCount = $derived(notif.items.length - notif.unread);
+
+  function clearRead() {
+    if (!confirm(`Ștergi cele ${readCount} notificări citite?`)) return;
+    notifications.clear(true);
+  }
+  function clearAll() {
+    if (!confirm(`Ștergi toate cele ${notif.items.length} notificări? Nu se pot recupera.`)) return;
+    notifications.clear(false);
+  }
+
   function open(n: Notification) {
     notifications.markRead(n.id);
     if (n.link) goto(n.link);
@@ -39,11 +50,19 @@
       <p class="kicker">Activitate</p>
       <h1>Notificări</h1>
     </div>
-    {#if notif.unread > 0}
-      <button class="mark-all" onclick={() => notifications.markAllRead()}>
-        Marchează toate ca citite
-      </button>
-    {/if}
+    <div class="actions">
+      {#if notif.unread > 0}
+        <button class="mark-all" onclick={() => notifications.markAllRead()}>
+          Marchează toate ca citite
+        </button>
+      {/if}
+      {#if readCount > 0}
+        <button class="mark-all quiet" onclick={clearRead}>Șterge citite ({readCount})</button>
+      {/if}
+      {#if notif.items.length > 0}
+        <button class="mark-all danger" onclick={clearAll}>Șterge toate</button>
+      {/if}
+    </div>
   </header>
 
   <div class="tabs" role="tablist">
@@ -69,7 +88,7 @@
     <ul class="list">
       {#each shown as n (n.id)}
         {@const meta = NOTIF_TYPE_META[n.type] ?? NOTIF_TYPE_META.system}
-        <li>
+        <li class="item">
           <button class="row" class:unread={n.unread} class:link={!!n.link} onclick={() => open(n)}>
             {#if n.actor}
               <span class="ava monogram" style="--mg-hue: {nameHue(n.actor)}">{n.actor[0]?.toUpperCase()}</span>
@@ -82,6 +101,7 @@
             </span>
             {#if n.unread}<span class="dot" aria-hidden="true"></span>{/if}
           </button>
+          <button class="del" title="Șterge notificarea" aria-label="Șterge notificarea" onclick={() => notifications.remove(n.id)}>×</button>
         </li>
       {/each}
     </ul>
@@ -105,6 +125,22 @@
     padding: 8px 14px; cursor: pointer;
   }
   .mark-all:hover { border-color: var(--accent); color: var(--accent-hover); }
+  .actions { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+  .mark-all.quiet { color: var(--text-muted); }
+  .mark-all.quiet:hover { color: var(--text-primary); border-color: var(--border-strong, var(--border-default)); }
+  .mark-all.danger { color: var(--text-muted); }
+  .mark-all.danger:hover { color: var(--danger); border-color: var(--danger); }
+  .item { position: relative; }
+  .item .row { padding-right: 44px; }
+  .del {
+    position: absolute; top: 10px; right: 10px; width: 26px; height: 26px; border-radius: 50%;
+    display: grid; place-items: center; background: none; border: 1px solid transparent;
+    color: var(--text-muted); font-size: 18px; line-height: 1; cursor: pointer;
+    opacity: 0.55; transition: opacity var(--motion-fast) var(--ease);
+  }
+  .item:hover .del, .del:focus-visible { opacity: 1; }
+  .del:hover { color: var(--danger); border-color: var(--border-default); background: var(--surface-overlay); }
+  .del:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
   .tabs {
     display: flex; gap: 4px; margin-bottom: var(--space-4);
@@ -124,7 +160,7 @@
     padding: 1px 7px; border-radius: var(--radius-pill);
   }
 
-  .list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+  .list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
   .row {
     display: flex; align-items: flex-start; gap: 13px; width: 100%; text-align: left;
     padding: 14px 16px; border-radius: var(--radius-md);

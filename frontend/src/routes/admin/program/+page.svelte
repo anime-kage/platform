@@ -144,7 +144,7 @@
   }
 
   async function remove(s: ScheduleSlot) {
-    if (!confirm(`Ștergi programarea pentru ${displayName(s)} — episodul ${s.episodeNumber}?`)) return;
+    if (!confirm(`Ștergi programarea pentru ${displayName(s)}, episodul ${s.episodeNumber}?`)) return;
     busy = true;
     try {
       await api.deleteScheduleSlot(s.id);
@@ -276,6 +276,7 @@
                 <span class="slot-t">{displayName(s)}</span>
                 <span class="pill">Ep {s.episodeNumber}</span>
                 {#if s.published}<span class="pill ok">publicat</span>{/if}
+                {#if s.auto}<span class="pill" title="Pus de automatizare: pe site apare doar ziua. Dacă îl editezi, devine al tău și automatizarea nu-l mai mută.">automat · doar ziua</span>{/if}
                 {#if onHome(s.scheduledAt)}<span class="pill on">pe home</span>{/if}
               </div>
 

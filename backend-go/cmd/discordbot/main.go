@@ -95,6 +95,7 @@ func run() error {
 	go b.runSticky(session)
 	go b.runDrops(session)
 	go b.runMonsterExpiry(session)
+	go b.runReleasePosts(session)
 
 	registered, err := session.ApplicationCommandCreate(session.State.User.ID, cfg.GuildID, &discordgo.ApplicationCommand{
 		Name:        cfg.CommandName,

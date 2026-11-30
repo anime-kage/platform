@@ -118,8 +118,11 @@ ALTER SEQUENCE public.anime_id_seq OWNED BY public.anime.id;
 CREATE TABLE public.anime_relations (
     anime_id integer NOT NULL,
     relation text NOT NULL,
-    related_mal_id integer NOT NULL,
-    synced_at timestamp with time zone DEFAULT now() NOT NULL
+    related_mal_id integer,
+    synced_at timestamp with time zone DEFAULT now() NOT NULL,
+    manual boolean DEFAULT false NOT NULL,
+    related_anime_id integer,
+    CONSTRAINT anime_relations_one_target CHECK (((related_mal_id IS NULL) <> (related_anime_id IS NULL)))
 );
 
 
@@ -136,7 +139,9 @@ CREATE TABLE public.announcements (
     is_published boolean DEFAULT true NOT NULL,
     author_id integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    cover_url text,
+    slug text
 );
 
 
@@ -158,6 +163,94 @@ CREATE SEQUENCE public.announcements_id_seq
 --
 
 ALTER SEQUENCE public.announcements_id_seq OWNED BY public.announcements.id;
+
+
+--
+-- Name: auto_feeds; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auto_feeds (
+    id integer NOT NULL,
+    anime_id integer NOT NULL,
+    query text NOT NULL,
+    next_episode integer NOT NULL,
+    episode_offset integer DEFAULT 0 NOT NULL,
+    uploader_id integer NOT NULL,
+    active boolean DEFAULT true NOT NULL,
+    last_checked_at timestamp with time zone,
+    last_error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    min_seeders integer DEFAULT 10 NOT NULL,
+    streamtape_folder text,
+    audio_lang text DEFAULT 'jpn'::text NOT NULL,
+    next_check_at timestamp with time zone,
+    season integer DEFAULT 0 NOT NULL,
+    CONSTRAINT auto_feeds_audio_lang_check CHECK ((audio_lang = ANY (ARRAY['jpn'::text, 'eng'::text]))),
+    CONSTRAINT auto_feeds_min_seeders_check CHECK ((min_seeders >= 0)),
+    CONSTRAINT auto_feeds_next_episode_check CHECK ((next_episode >= 1)),
+    CONSTRAINT auto_feeds_season_check CHECK (((season >= 0) AND (season <= 99)))
+);
+
+
+--
+-- Name: auto_feeds_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auto_feeds_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auto_feeds_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auto_feeds_id_seq OWNED BY public.auto_feeds.id;
+
+
+--
+-- Name: auto_jobs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.auto_jobs (
+    id integer NOT NULL,
+    feed_id integer NOT NULL,
+    episode_number integer NOT NULL,
+    nyaa_title text NOT NULL,
+    torrent_url text NOT NULL,
+    stage text DEFAULT 'found'::text NOT NULL,
+    release_id integer,
+    source_url text,
+    error text,
+    attempts integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    seeders integer
+);
+
+
+--
+-- Name: auto_jobs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.auto_jobs_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: auto_jobs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.auto_jobs_id_seq OWNED BY public.auto_jobs.id;
 
 
 --
@@ -198,10 +291,19 @@ ALTER SEQUENCE public.chapter_pages_id_seq OWNED BY public.chapter_pages.id;
 -- Name: chapters; Type: TABLE; Schema: public; Owner: -
 --
 
+CREATE TABLE public.chapter_views (
+    user_id integer NOT NULL,
+    chapter_id integer NOT NULL,
+    manga_id integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    seconds_on_page integer DEFAULT 0 NOT NULL
+);
+
+
 CREATE TABLE public.chapters (
     id integer NOT NULL,
     manga_id integer NOT NULL,
-    chapter_number numeric(5,2) NOT NULL,
+    chapter_number numeric(7,2) NOT NULL,
     title character varying(500),
     release_date date,
     pages integer,
@@ -241,6 +343,9 @@ CREATE TABLE public.chat_messages (
     reply_to_excerpt text,
     deleted_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    reply_to_id bigint,
+    pinned_at timestamp with time zone,
+    pinned_by integer,
     CONSTRAINT chat_messages_body_check CHECK (((length(body) >= 1) AND (length(body) <= 500)))
 );
 
@@ -332,7 +437,8 @@ CREATE TABLE public.comments (
     chapter_id integer,
     watchlist_id integer,
     readlist_id integer,
-    root_id integer
+    root_id integer,
+    announcement_id integer
 );
 
 
@@ -401,6 +507,17 @@ ALTER SEQUENCE public.content_links_id_seq OWNED BY public.content_links.id;
 
 
 --
+-- Name: continue_hidden; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.continue_hidden (
+    user_id integer NOT NULL,
+    anime_id integer NOT NULL,
+    hidden_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: curated_picks; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -413,7 +530,8 @@ CREATE TABLE public.curated_picks (
     created_by integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     image_url text,
-    CONSTRAINT curated_picks_one_target CHECK ((((anime_id IS NOT NULL) AND (manga_id IS NULL)) OR ((anime_id IS NULL) AND (manga_id IS NOT NULL))))
+    list_id integer,
+    CONSTRAINT curated_picks_one_target CHECK ((((((anime_id IS NOT NULL))::integer + ((manga_id IS NOT NULL))::integer) + ((list_id IS NOT NULL))::integer) = 1))
 );
 
 
@@ -438,6 +556,80 @@ ALTER SEQUENCE public.curated_picks_id_seq OWNED BY public.curated_picks.id;
 
 
 --
+-- Name: emotes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.emotes (
+    id integer NOT NULL,
+    code text NOT NULL,
+    image_url text NOT NULL,
+    width integer DEFAULT 0 NOT NULL,
+    height integer DEFAULT 0 NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    created_by integer,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: emotes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.emotes_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: emotes_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.emotes_id_seq OWNED BY public.emotes.id;
+
+
+--
+-- Name: episode_reports; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.episode_reports (
+    id integer NOT NULL,
+    episode_id integer NOT NULL,
+    user_id integer,
+    body text NOT NULL,
+    status text DEFAULT 'open'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    resolved_at timestamp with time zone,
+    resolved_by integer,
+    CONSTRAINT episode_reports_body_len CHECK (((char_length(btrim(body)) >= 1) AND (char_length(btrim(body)) <= 2000))),
+    CONSTRAINT episode_reports_status_check CHECK ((status = ANY (ARRAY['open'::text, 'resolved'::text])))
+);
+
+
+--
+-- Name: episode_reports_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.episode_reports_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: episode_reports_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.episode_reports_id_seq OWNED BY public.episode_reports.id;
+
+
+--
 -- Name: episode_views; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -445,7 +637,8 @@ CREATE TABLE public.episode_views (
     user_id integer NOT NULL,
     episode_id integer NOT NULL,
     anime_id integer NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    seconds_on_page integer DEFAULT 0 NOT NULL
 );
 
 
@@ -594,6 +787,453 @@ ALTER SEQUENCE public.forum_threads_id_seq OWNED BY public.forum_threads.id;
 
 
 --
+-- Name: game_attackers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_attackers (
+    user_id integer NOT NULL,
+    next_attack_at timestamp with time zone DEFAULT now() NOT NULL,
+    counters integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: game_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_attempts (
+    puzzle_id bigint NOT NULL,
+    user_id integer NOT NULL,
+    guesses jsonb DEFAULT '[]'::jsonb NOT NULL,
+    solved_at timestamp with time zone,
+    gave_up boolean DEFAULT false NOT NULL,
+    awarded_xp integer DEFAULT 0 NOT NULL,
+    awarded_gold integer DEFAULT 0 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    used_hint boolean DEFAULT false NOT NULL,
+    char_answers jsonb
+);
+
+
+--
+-- Name: game_badges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_badges (
+    user_id integer NOT NULL,
+    code text NOT NULL,
+    earned_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: game_cards; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_cards (
+    user_id integer NOT NULL,
+    mal_char_id integer NOT NULL,
+    copies integer DEFAULT 1 NOT NULL,
+    first_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT game_cards_copies_positive CHECK ((copies > 0))
+);
+
+
+--
+-- Name: game_characters; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_characters (
+    mal_char_id integer NOT NULL,
+    anime_id integer NOT NULL,
+    name text NOT NULL,
+    image_url text NOT NULL,
+    favorites integer DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: game_chests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_chests (
+    user_id integer NOT NULL,
+    last_claim date NOT NULL,
+    streak integer DEFAULT 1 NOT NULL,
+    CONSTRAINT game_chests_streak_sane CHECK ((streak >= 1))
+);
+
+
+--
+-- Name: game_companions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_companions (
+    user_id integer NOT NULL,
+    line integer NOT NULL,
+    species integer NOT NULL,
+    shown integer NOT NULL,
+    care integer DEFAULT 0 NOT NULL,
+    fed_on date,
+    petted_on date,
+    active boolean DEFAULT false NOT NULL,
+    hatched_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT game_companions_care_check CHECK ((care >= 0))
+);
+
+
+--
+-- Name: game_draws; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_draws (
+    user_id integer NOT NULL,
+    last_draw date NOT NULL,
+    streak integer DEFAULT 1 NOT NULL,
+    extra_today integer DEFAULT 0 NOT NULL,
+    CONSTRAINT game_draws_streak_positive CHECK ((streak >= 1))
+);
+
+
+--
+-- Name: game_drops; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_drops (
+    id integer NOT NULL,
+    mal_char_id integer NOT NULL,
+    channel_id text NOT NULL,
+    message_id text,
+    drop_date date DEFAULT CURRENT_DATE NOT NULL,
+    dropped_at timestamp with time zone DEFAULT now() NOT NULL,
+    claimed_by integer,
+    claimed_at timestamp with time zone,
+    expired_at timestamp with time zone,
+    guesses integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: game_drops_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.game_drops_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: game_drops_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.game_drops_id_seq OWNED BY public.game_drops.id;
+
+
+--
+-- Name: game_faction_xp; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_faction_xp (
+    user_id integer NOT NULL,
+    faction text NOT NULL,
+    xp bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT game_faction_xp_sane CHECK ((xp >= 0))
+);
+
+
+--
+-- Name: game_guessers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_guessers (
+    user_id integer NOT NULL,
+    next_guess_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: game_hilo; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_hilo (
+    user_id integer NOT NULL,
+    left_id integer,
+    right_id integer,
+    streak integer DEFAULT 0 NOT NULL,
+    best integer DEFAULT 0 NOT NULL,
+    play_day date DEFAULT CURRENT_DATE NOT NULL,
+    earned_gold integer DEFAULT 0 NOT NULL,
+    earned_xp integer DEFAULT 0 NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT game_hilo_sane CHECK (((streak >= 0) AND (best >= 0) AND (earned_gold >= 0) AND (earned_xp >= 0)))
+);
+
+
+--
+-- Name: game_hunts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_hunts (
+    user_id integer NOT NULL,
+    last_hunt timestamp with time zone DEFAULT now() NOT NULL,
+    finds integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: game_ledger; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_ledger (
+    id bigint NOT NULL,
+    user_id integer NOT NULL,
+    xp_delta integer DEFAULT 0 NOT NULL,
+    gold_delta integer DEFAULT 0 NOT NULL,
+    reason text NOT NULL,
+    ref text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: game_ledger_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.game_ledger_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: game_ledger_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.game_ledger_id_seq OWNED BY public.game_ledger.id;
+
+
+--
+-- Name: game_monster_hits; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_monster_hits (
+    monster_id integer NOT NULL,
+    user_id integer NOT NULL,
+    damage integer DEFAULT 0 NOT NULL,
+    hits integer DEFAULT 0 NOT NULL
+);
+
+
+--
+-- Name: game_monsters; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_monsters (
+    id integer NOT NULL,
+    code text NOT NULL,
+    name text NOT NULL,
+    channel_id text NOT NULL,
+    message_id text,
+    hp_total integer NOT NULL,
+    hp_left integer NOT NULL,
+    xp_pot integer NOT NULL,
+    gold_pot integer NOT NULL,
+    spawned_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    killed_at timestamp with time zone,
+    CONSTRAINT game_monsters_hp_sane CHECK (((hp_left >= 0) AND (hp_left <= hp_total)))
+);
+
+
+--
+-- Name: game_monsters_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.game_monsters_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: game_monsters_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.game_monsters_id_seq OWNED BY public.game_monsters.id;
+
+
+--
+-- Name: game_profiles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_profiles (
+    user_id integer NOT NULL,
+    faction text,
+    gold bigint DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    pending_xp integer DEFAULT 0 NOT NULL,
+    CONSTRAINT game_profiles_gold_sane CHECK ((gold >= 0)),
+    CONSTRAINT game_profiles_pending_xp_sane CHECK ((pending_xp >= 0))
+);
+
+
+--
+-- Name: game_purchases; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_purchases (
+    user_id integer NOT NULL,
+    item text NOT NULL,
+    price integer NOT NULL,
+    bought_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT game_purchases_price_check CHECK ((price >= 0))
+);
+
+
+--
+-- Name: game_puzzles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_puzzles (
+    id bigint NOT NULL,
+    mode text NOT NULL,
+    play_date date NOT NULL,
+    anime_id integer,
+    theme_id bigint,
+    char_ids integer[],
+    groups jsonb,
+    CONSTRAINT game_puzzles_mode CHECK ((mode = ANY (ARRAY['title'::text, 'poster'::text, 'theme'::text, 'character'::text, 'groups'::text]))),
+    CONSTRAINT game_puzzles_target CHECK ((((mode = 'character'::text) AND (char_ids IS NOT NULL) AND (array_length(char_ids, 1) > 0)) OR ((mode = 'groups'::text) AND (groups IS NOT NULL)) OR ((mode <> ALL (ARRAY['character'::text, 'groups'::text])) AND (anime_id IS NOT NULL))))
+);
+
+
+--
+-- Name: game_puzzles_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.game_puzzles_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: game_puzzles_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.game_puzzles_id_seq OWNED BY public.game_puzzles.id;
+
+
+--
+-- Name: game_themes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_themes (
+    id bigint NOT NULL,
+    anime_id integer NOT NULL,
+    slug text NOT NULL,
+    kind text NOT NULL,
+    song_title text,
+    audio_url text NOT NULL,
+    video_url text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    alt_audio_url text,
+    alt_video_url text
+);
+
+
+--
+-- Name: game_themes_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.game_themes_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: game_themes_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.game_themes_id_seq OWNED BY public.game_themes.id;
+
+
+--
+-- Name: game_trades; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.game_trades (
+    id integer NOT NULL,
+    from_user_id integer NOT NULL,
+    to_user_id integer NOT NULL,
+    give_char_id integer NOT NULL,
+    want_char_id integer NOT NULL,
+    gold integer DEFAULT 0 NOT NULL,
+    from_pays boolean DEFAULT false NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    accepted_at timestamp with time zone,
+    declined_at timestamp with time zone,
+    CONSTRAINT game_trades_not_self CHECK ((from_user_id <> to_user_id))
+);
+
+
+--
+-- Name: game_trades_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.game_trades_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: game_trades_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.game_trades_id_seq OWNED BY public.game_trades.id;
+
+
+--
+-- Name: import_nou; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.import_nou (
+    slug text,
+    ep integer,
+    url text
+);
+
+
+--
+-- Name: import_slugs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.import_slugs (
+    slug text NOT NULL
+);
+
+
+--
 -- Name: invites; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -711,6 +1351,18 @@ ALTER SEQUENCE public.manga_id_seq OWNED BY public.manga.id;
 
 
 --
+-- Name: mig_upload; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.mig_upload (
+    slug text,
+    ep integer,
+    host text,
+    url text
+);
+
+
+--
 -- Name: notifications; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -810,7 +1462,8 @@ CREATE TABLE public.readlist (
     notes text,
     started_at timestamp without time zone,
     completed_at timestamp without time zone,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    from_import boolean DEFAULT false NOT NULL
 );
 
 
@@ -842,7 +1495,7 @@ CREATE TABLE public.releases (
     id integer NOT NULL,
     anime_id integer,
     episode_number integer,
-    uploader_id integer NOT NULL,
+    uploader_id integer,
     reviewer_id integer,
     state text DEFAULT 'draft'::text NOT NULL,
     staging_path text,
@@ -861,11 +1514,16 @@ CREATE TABLE public.releases (
     hardsub_error text,
     hardsub_queued_at timestamp with time zone,
     hardsub_finished_at timestamp with time zone,
+    discord_posted_at timestamp with time zone,
     r2_key text,
     remux_state text,
     remux_error text,
     remux_queued_at timestamp with time zone,
     remux_finished_at timestamp with time zone,
+    remux_encode boolean DEFAULT false NOT NULL,
+    auto boolean DEFAULT false NOT NULL,
+    audio_lang text,
+    CONSTRAINT releases_audio_lang_check CHECK ((audio_lang = ANY (ARRAY['jpn'::text, 'eng'::text]))),
     CONSTRAINT releases_chapter_positive CHECK (((chapter_number IS NULL) OR (chapter_number > (0)::numeric))),
     CONSTRAINT releases_episode_positive CHECK (((episode_number IS NULL) OR (episode_number > 0))),
     CONSTRAINT releases_hardsub_state_check CHECK (((hardsub_state IS NULL) OR (hardsub_state = ANY (ARRAY['queued'::text, 'running'::text, 'done'::text, 'failed'::text])))),
@@ -941,6 +1599,7 @@ CREATE TABLE public.schedule_slots (
     created_by integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    auto boolean DEFAULT false NOT NULL,
     CONSTRAINT schedule_slots_episode_number_check CHECK ((episode_number > 0))
 );
 
@@ -1026,6 +1685,10 @@ CREATE TABLE public.subtitle_events (
     en_text text DEFAULT ''::text NOT NULL,
     ro_text text DEFAULT ''::text NOT NULL,
     edited boolean DEFAULT false NOT NULL,
+    "position" text DEFAULT 'bottom'::text NOT NULL,
+    align smallint DEFAULT 2 NOT NULL,
+    CONSTRAINT subtitle_events_align_check CHECK (((align >= 1) AND (align <= 9))),
+    CONSTRAINT subtitle_events_position_check CHECK (("position" = ANY (ARRAY['bottom'::text, 'top'::text]))),
     CONSTRAINT subtitle_events_range_check CHECK (((start_ms >= 0) AND (end_ms >= start_ms)))
 );
 
@@ -1088,6 +1751,25 @@ CREATE SEQUENCE public.subtitles_id_seq
 --
 
 ALTER SEQUENCE public.subtitles_id_seq OWNED BY public.subtitles.id;
+
+
+--
+-- Name: tmp_failed; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tmp_failed (
+    slug text
+);
+
+
+--
+-- Name: tmp_ok; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tmp_ok (
+    slug text,
+    mal integer
+);
 
 
 --
@@ -1223,6 +1905,8 @@ CREATE TABLE public.users (
     release_cap integer,
     banner_anime_id integer,
     banner_manga_id integer,
+    last_seen_at timestamp with time zone,
+    discord_id text,
     CONSTRAINT users_banner_one_target CHECK (((banner_anime_id IS NULL) OR (banner_manga_id IS NULL))),
     CONSTRAINT users_release_cap_nonneg CHECK (((release_cap IS NULL) OR (release_cap >= 0)))
 );
@@ -1296,7 +1980,8 @@ CREATE TABLE public.watchlist (
     notes text,
     started_at timestamp without time zone,
     completed_at timestamp without time zone,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL
+    updated_at timestamp without time zone DEFAULT now() NOT NULL,
+    from_import boolean DEFAULT false NOT NULL
 );
 
 
@@ -1339,6 +2024,20 @@ ALTER TABLE ONLY public.anime ALTER COLUMN id SET DEFAULT nextval('public.anime_
 --
 
 ALTER TABLE ONLY public.announcements ALTER COLUMN id SET DEFAULT nextval('public.announcements_id_seq'::regclass);
+
+
+--
+-- Name: auto_feeds id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_feeds ALTER COLUMN id SET DEFAULT nextval('public.auto_feeds_id_seq'::regclass);
+
+
+--
+-- Name: auto_jobs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_jobs ALTER COLUMN id SET DEFAULT nextval('public.auto_jobs_id_seq'::regclass);
 
 
 --
@@ -1391,6 +2090,20 @@ ALTER TABLE ONLY public.curated_picks ALTER COLUMN id SET DEFAULT nextval('publi
 
 
 --
+-- Name: emotes id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.emotes ALTER COLUMN id SET DEFAULT nextval('public.emotes_id_seq'::regclass);
+
+
+--
+-- Name: episode_reports id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.episode_reports ALTER COLUMN id SET DEFAULT nextval('public.episode_reports_id_seq'::regclass);
+
+
+--
 -- Name: episodes id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -1416,6 +2129,48 @@ ALTER TABLE ONLY public.forum_replies ALTER COLUMN id SET DEFAULT nextval('publi
 --
 
 ALTER TABLE ONLY public.forum_threads ALTER COLUMN id SET DEFAULT nextval('public.forum_threads_id_seq'::regclass);
+
+
+--
+-- Name: game_drops id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_drops ALTER COLUMN id SET DEFAULT nextval('public.game_drops_id_seq'::regclass);
+
+
+--
+-- Name: game_ledger id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_ledger ALTER COLUMN id SET DEFAULT nextval('public.game_ledger_id_seq'::regclass);
+
+
+--
+-- Name: game_monsters id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_monsters ALTER COLUMN id SET DEFAULT nextval('public.game_monsters_id_seq'::regclass);
+
+
+--
+-- Name: game_puzzles id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_puzzles ALTER COLUMN id SET DEFAULT nextval('public.game_puzzles_id_seq'::regclass);
+
+
+--
+-- Name: game_themes id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_themes ALTER COLUMN id SET DEFAULT nextval('public.game_themes_id_seq'::regclass);
+
+
+--
+-- Name: game_trades id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_trades ALTER COLUMN id SET DEFAULT nextval('public.game_trades_id_seq'::regclass);
 
 
 --
@@ -1569,11 +2324,11 @@ ALTER TABLE ONLY public.anime
 
 
 --
--- Name: anime_relations anime_relations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: anime_relations anime_relations_mal_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.anime_relations
-    ADD CONSTRAINT anime_relations_pkey PRIMARY KEY (anime_id, related_mal_id);
+    ADD CONSTRAINT anime_relations_mal_key UNIQUE (anime_id, related_mal_id);
 
 
 --
@@ -1582,6 +2337,30 @@ ALTER TABLE ONLY public.anime_relations
 
 ALTER TABLE ONLY public.announcements
     ADD CONSTRAINT announcements_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auto_feeds auto_feeds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_feeds
+    ADD CONSTRAINT auto_feeds_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: auto_jobs auto_jobs_feed_id_episode_number_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_jobs
+    ADD CONSTRAINT auto_jobs_feed_id_episode_number_key UNIQUE (feed_id, episode_number);
+
+
+--
+-- Name: auto_jobs auto_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_jobs
+    ADD CONSTRAINT auto_jobs_pkey PRIMARY KEY (id);
 
 
 --
@@ -1665,6 +2444,14 @@ ALTER TABLE ONLY public.content_links
 
 
 --
+-- Name: continue_hidden continue_hidden_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.continue_hidden
+    ADD CONSTRAINT continue_hidden_pkey PRIMARY KEY (user_id, anime_id);
+
+
+--
 -- Name: curated_picks curated_picks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1681,8 +2468,28 @@ ALTER TABLE ONLY public.curated_picks
 
 
 --
+-- Name: emotes emotes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.emotes
+    ADD CONSTRAINT emotes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: episode_reports episode_reports_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.episode_reports
+    ADD CONSTRAINT episode_reports_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: episode_views episode_views_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
+
+ALTER TABLE ONLY public.chapter_views
+    ADD CONSTRAINT chapter_views_pkey PRIMARY KEY (user_id, chapter_id);
+
 
 ALTER TABLE ONLY public.episode_views
     ADD CONSTRAINT episode_views_pkey PRIMARY KEY (user_id, episode_id);
@@ -1734,6 +2541,198 @@ ALTER TABLE ONLY public.forum_replies
 
 ALTER TABLE ONLY public.forum_threads
     ADD CONSTRAINT forum_threads_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: game_attackers game_attackers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_attackers
+    ADD CONSTRAINT game_attackers_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: game_attempts game_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_attempts
+    ADD CONSTRAINT game_attempts_pkey PRIMARY KEY (puzzle_id, user_id);
+
+
+--
+-- Name: game_badges game_badges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_badges
+    ADD CONSTRAINT game_badges_pkey PRIMARY KEY (user_id, code);
+
+
+--
+-- Name: game_cards game_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_cards
+    ADD CONSTRAINT game_cards_pkey PRIMARY KEY (user_id, mal_char_id);
+
+
+--
+-- Name: game_characters game_characters_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_characters
+    ADD CONSTRAINT game_characters_pkey PRIMARY KEY (mal_char_id);
+
+
+--
+-- Name: game_chests game_chests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_chests
+    ADD CONSTRAINT game_chests_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: game_companions game_companions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_companions
+    ADD CONSTRAINT game_companions_pkey PRIMARY KEY (user_id, line);
+
+
+--
+-- Name: game_draws game_draws_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_draws
+    ADD CONSTRAINT game_draws_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: game_drops game_drops_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_drops
+    ADD CONSTRAINT game_drops_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: game_faction_xp game_faction_xp_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_faction_xp
+    ADD CONSTRAINT game_faction_xp_pkey PRIMARY KEY (user_id, faction);
+
+
+--
+-- Name: game_guessers game_guessers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_guessers
+    ADD CONSTRAINT game_guessers_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: game_hilo game_hilo_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_hilo
+    ADD CONSTRAINT game_hilo_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: game_hunts game_hunts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_hunts
+    ADD CONSTRAINT game_hunts_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: game_ledger game_ledger_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_ledger
+    ADD CONSTRAINT game_ledger_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: game_monster_hits game_monster_hits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_monster_hits
+    ADD CONSTRAINT game_monster_hits_pkey PRIMARY KEY (monster_id, user_id);
+
+
+--
+-- Name: game_monsters game_monsters_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_monsters
+    ADD CONSTRAINT game_monsters_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: game_profiles game_profiles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_profiles
+    ADD CONSTRAINT game_profiles_pkey PRIMARY KEY (user_id);
+
+
+--
+-- Name: game_purchases game_purchases_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_purchases
+    ADD CONSTRAINT game_purchases_pkey PRIMARY KEY (user_id, item);
+
+
+--
+-- Name: game_puzzles game_puzzles_one_per_day; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_puzzles
+    ADD CONSTRAINT game_puzzles_one_per_day UNIQUE (mode, play_date);
+
+
+--
+-- Name: game_puzzles game_puzzles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_puzzles
+    ADD CONSTRAINT game_puzzles_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: game_themes game_themes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_themes
+    ADD CONSTRAINT game_themes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: game_themes game_themes_unique; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_themes
+    ADD CONSTRAINT game_themes_unique UNIQUE (anime_id, slug);
+
+
+--
+-- Name: game_trades game_trades_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_trades
+    ADD CONSTRAINT game_trades_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: import_slugs import_slugs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.import_slugs
+    ADD CONSTRAINT import_slugs_pkey PRIMARY KEY (slug);
 
 
 --
@@ -1969,6 +2968,14 @@ ALTER TABLE ONLY public.user_lists
 
 
 --
+-- Name: users users_discord_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.users
+    ADD CONSTRAINT users_discord_id_key UNIQUE (discord_id);
+
+
+--
 -- Name: users users_email_unique; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2031,10 +3038,31 @@ CREATE INDEX anime_relations_anime_idx ON public.anime_relations USING btree (an
 
 
 --
+-- Name: anime_relations_local_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX anime_relations_local_key ON public.anime_relations USING btree (anime_id, related_anime_id) WHERE (related_anime_id IS NOT NULL);
+
+
+--
+-- Name: anime_relations_manual_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX anime_relations_manual_idx ON public.anime_relations USING btree (anime_id) WHERE manual;
+
+
+--
 -- Name: anime_relations_related_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX anime_relations_related_idx ON public.anime_relations USING btree (related_mal_id);
+
+
+--
+-- Name: anime_relations_related_local_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX anime_relations_related_local_idx ON public.anime_relations USING btree (related_anime_id) WHERE (related_anime_id IS NOT NULL);
 
 
 --
@@ -2073,6 +3101,20 @@ CREATE INDEX announcements_feed_idx ON public.announcements USING btree (created
 
 
 --
+-- Name: announcements_slug_uniq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX announcements_slug_uniq ON public.announcements USING btree (slug) WHERE (slug IS NOT NULL);
+
+
+--
+-- Name: auto_jobs_stage_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX auto_jobs_stage_idx ON public.auto_jobs USING btree (stage, updated_at);
+
+
+--
 -- Name: chapter_pages_lookup_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2087,6 +3129,20 @@ CREATE INDEX chat_messages_created_idx ON public.chat_messages USING btree (crea
 
 
 --
+-- Name: chat_messages_reply_to_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_messages_reply_to_idx ON public.chat_messages USING btree (reply_to_id) WHERE (reply_to_id IS NOT NULL);
+
+
+--
+-- Name: chat_messages_single_pin; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_messages_single_pin ON public.chat_messages USING btree ((true)) WHERE (pinned_at IS NOT NULL);
+
+
+--
 -- Name: chat_restrictions_expires_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2098,6 +3154,13 @@ CREATE INDEX chat_restrictions_expires_idx ON public.chat_restrictions USING btr
 --
 
 CREATE INDEX comments_anime_id_idx ON public.comments USING btree (anime_id);
+
+
+--
+-- Name: comments_announcement_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_announcement_idx ON public.comments USING btree (announcement_id);
 
 
 --
@@ -2136,6 +3199,20 @@ CREATE INDEX comments_root_id_idx ON public.comments USING btree (root_id);
 
 
 --
+-- Name: content_links_chapter_active_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX content_links_chapter_active_idx ON public.content_links USING btree (chapter_id) WHERE is_active;
+
+
+--
+-- Name: content_links_episode_active_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX content_links_episode_active_idx ON public.content_links USING btree (episode_id) WHERE is_active;
+
+
+--
 -- Name: content_links_health_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2143,10 +3220,38 @@ CREATE INDEX content_links_health_idx ON public.content_links USING btree (is_ac
 
 
 --
+-- Name: curated_picks_list_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX curated_picks_list_idx ON public.curated_picks USING btree (list_id) WHERE (list_id IS NOT NULL);
+
+
+--
 -- Name: curated_picks_slot_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX curated_picks_slot_idx ON public.curated_picks USING btree (slot, "position");
+
+
+--
+-- Name: emotes_code_uniq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX emotes_code_uniq ON public.emotes USING btree (code);
+
+
+--
+-- Name: episode_reports_episode_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX episode_reports_episode_idx ON public.episode_reports USING btree (episode_id);
+
+
+--
+-- Name: episode_reports_open_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX episode_reports_open_idx ON public.episode_reports USING btree (created_at DESC) WHERE (status = 'open'::text);
 
 
 --
@@ -2189,6 +3294,90 @@ CREATE INDEX forum_threads_activity_idx ON public.forum_threads USING btree (is_
 --
 
 CREATE INDEX forum_threads_cat_idx ON public.forum_threads USING btree (category, last_activity_at DESC);
+
+
+--
+-- Name: game_attempts_user_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_attempts_user_idx ON public.game_attempts USING btree (user_id);
+
+
+--
+-- Name: game_cards_user_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_cards_user_idx ON public.game_cards USING btree (user_id);
+
+
+--
+-- Name: game_characters_anime_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_characters_anime_idx ON public.game_characters USING btree (anime_id);
+
+
+--
+-- Name: game_characters_fav_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_characters_fav_idx ON public.game_characters USING btree (favorites DESC);
+
+
+--
+-- Name: game_companions_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX game_companions_one_active ON public.game_companions USING btree (user_id) WHERE active;
+
+
+--
+-- Name: game_drops_day; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_drops_day ON public.game_drops USING btree (drop_date);
+
+
+--
+-- Name: game_drops_one_live; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX game_drops_one_live ON public.game_drops USING btree (channel_id) WHERE ((claimed_by IS NULL) AND (expired_at IS NULL));
+
+
+--
+-- Name: game_ledger_user_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_ledger_user_idx ON public.game_ledger USING btree (user_id, created_at DESC);
+
+
+--
+-- Name: game_monsters_one_alive; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX game_monsters_one_alive ON public.game_monsters USING btree (channel_id) WHERE (killed_at IS NULL);
+
+
+--
+-- Name: game_puzzles_date_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_puzzles_date_idx ON public.game_puzzles USING btree (play_date DESC, mode);
+
+
+--
+-- Name: game_themes_anime_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_themes_anime_idx ON public.game_themes USING btree (anime_id);
+
+
+--
+-- Name: game_trades_open; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX game_trades_open ON public.game_trades USING btree (to_user_id) WHERE ((accepted_at IS NULL) AND (declined_at IS NULL));
 
 
 --
@@ -2266,6 +3455,13 @@ CREATE INDEX password_resets_live_idx ON public.password_resets USING btree (use
 --
 
 CREATE INDEX password_resets_token_idx ON public.password_resets USING btree (token_hash);
+
+
+--
+-- Name: readlist_activity_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX readlist_activity_idx ON public.readlist USING btree (updated_at DESC) WHERE (NOT from_import);
 
 
 --
@@ -2374,10 +3570,24 @@ CREATE INDEX user_lists_user_idx ON public.user_lists USING btree (user_id, upda
 
 
 --
+-- Name: users_last_seen_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX users_last_seen_idx ON public.users USING btree (last_seen_at) WHERE (last_seen_at IS NOT NULL);
+
+
+--
 -- Name: watch_history_user_created_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX watch_history_user_created_idx ON public.watch_history USING btree (user_id, created_at);
+
+
+--
+-- Name: watchlist_activity_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX watchlist_activity_idx ON public.watchlist USING btree (updated_at DESC) WHERE (NOT from_import);
 
 
 --
@@ -2403,11 +3613,51 @@ ALTER TABLE ONLY public.anime_relations
 
 
 --
+-- Name: anime_relations anime_relations_related_anime_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.anime_relations
+    ADD CONSTRAINT anime_relations_related_anime_id_fkey FOREIGN KEY (related_anime_id) REFERENCES public.anime(id) ON DELETE CASCADE;
+
+
+--
 -- Name: announcements announcements_author_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.announcements
     ADD CONSTRAINT announcements_author_id_fkey FOREIGN KEY (author_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: auto_feeds auto_feeds_anime_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_feeds
+    ADD CONSTRAINT auto_feeds_anime_id_fkey FOREIGN KEY (anime_id) REFERENCES public.anime(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auto_feeds auto_feeds_uploader_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_feeds
+    ADD CONSTRAINT auto_feeds_uploader_id_fkey FOREIGN KEY (uploader_id) REFERENCES public.users(id);
+
+
+--
+-- Name: auto_jobs auto_jobs_feed_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_jobs
+    ADD CONSTRAINT auto_jobs_feed_id_fkey FOREIGN KEY (feed_id) REFERENCES public.auto_feeds(id) ON DELETE CASCADE;
+
+
+--
+-- Name: auto_jobs auto_jobs_release_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.auto_jobs
+    ADD CONSTRAINT auto_jobs_release_id_fkey FOREIGN KEY (release_id) REFERENCES public.releases(id) ON DELETE SET NULL;
 
 
 --
@@ -2424,6 +3674,22 @@ ALTER TABLE ONLY public.chapter_pages
 
 ALTER TABLE ONLY public.chapters
     ADD CONSTRAINT chapters_manga_id_manga_id_fk FOREIGN KEY (manga_id) REFERENCES public.manga(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chat_messages chat_messages_pinned_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_messages
+    ADD CONSTRAINT chat_messages_pinned_by_fkey FOREIGN KEY (pinned_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: chat_messages chat_messages_reply_to_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_messages
+    ADD CONSTRAINT chat_messages_reply_to_id_fkey FOREIGN KEY (reply_to_id) REFERENCES public.chat_messages(id) ON DELETE SET NULL;
 
 
 --
@@ -2472,6 +3738,14 @@ ALTER TABLE ONLY public.comment_votes
 
 ALTER TABLE ONLY public.comments
     ADD CONSTRAINT comments_anime_id_anime_id_fk FOREIGN KEY (anime_id) REFERENCES public.anime(id) ON DELETE CASCADE;
+
+
+--
+-- Name: comments comments_announcement_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comments
+    ADD CONSTRAINT comments_announcement_id_fkey FOREIGN KEY (announcement_id) REFERENCES public.announcements(id) ON DELETE CASCADE;
 
 
 --
@@ -2555,6 +3829,22 @@ ALTER TABLE ONLY public.content_links
 
 
 --
+-- Name: continue_hidden continue_hidden_anime_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.continue_hidden
+    ADD CONSTRAINT continue_hidden_anime_id_fkey FOREIGN KEY (anime_id) REFERENCES public.anime(id) ON DELETE CASCADE;
+
+
+--
+-- Name: continue_hidden continue_hidden_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.continue_hidden
+    ADD CONSTRAINT continue_hidden_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: curated_picks curated_picks_anime_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2571,11 +3861,51 @@ ALTER TABLE ONLY public.curated_picks
 
 
 --
+-- Name: curated_picks curated_picks_list_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.curated_picks
+    ADD CONSTRAINT curated_picks_list_id_fkey FOREIGN KEY (list_id) REFERENCES public.user_lists(id) ON DELETE CASCADE;
+
+
+--
 -- Name: curated_picks curated_picks_manga_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.curated_picks
     ADD CONSTRAINT curated_picks_manga_id_fkey FOREIGN KEY (manga_id) REFERENCES public.manga(id) ON DELETE CASCADE;
+
+
+--
+-- Name: emotes emotes_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.emotes
+    ADD CONSTRAINT emotes_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: episode_reports episode_reports_episode_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.episode_reports
+    ADD CONSTRAINT episode_reports_episode_id_fkey FOREIGN KEY (episode_id) REFERENCES public.episodes(id) ON DELETE CASCADE;
+
+
+--
+-- Name: episode_reports episode_reports_resolved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.episode_reports
+    ADD CONSTRAINT episode_reports_resolved_by_fkey FOREIGN KEY (resolved_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: episode_reports episode_reports_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.episode_reports
+    ADD CONSTRAINT episode_reports_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --
@@ -2648,6 +3978,246 @@ ALTER TABLE ONLY public.forum_replies
 
 ALTER TABLE ONLY public.forum_threads
     ADD CONSTRAINT forum_threads_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_attackers game_attackers_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_attackers
+    ADD CONSTRAINT game_attackers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_attempts game_attempts_puzzle_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_attempts
+    ADD CONSTRAINT game_attempts_puzzle_id_fkey FOREIGN KEY (puzzle_id) REFERENCES public.game_puzzles(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_attempts game_attempts_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_attempts
+    ADD CONSTRAINT game_attempts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_badges game_badges_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_badges
+    ADD CONSTRAINT game_badges_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_cards game_cards_mal_char_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_cards
+    ADD CONSTRAINT game_cards_mal_char_id_fkey FOREIGN KEY (mal_char_id) REFERENCES public.game_characters(mal_char_id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_cards game_cards_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_cards
+    ADD CONSTRAINT game_cards_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_characters game_characters_anime_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_characters
+    ADD CONSTRAINT game_characters_anime_id_fkey FOREIGN KEY (anime_id) REFERENCES public.anime(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_chests game_chests_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_chests
+    ADD CONSTRAINT game_chests_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_companions game_companions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_companions
+    ADD CONSTRAINT game_companions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_draws game_draws_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_draws
+    ADD CONSTRAINT game_draws_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_drops game_drops_claimed_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_drops
+    ADD CONSTRAINT game_drops_claimed_by_fkey FOREIGN KEY (claimed_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: game_drops game_drops_mal_char_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_drops
+    ADD CONSTRAINT game_drops_mal_char_id_fkey FOREIGN KEY (mal_char_id) REFERENCES public.game_characters(mal_char_id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_faction_xp game_faction_xp_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_faction_xp
+    ADD CONSTRAINT game_faction_xp_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_guessers game_guessers_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_guessers
+    ADD CONSTRAINT game_guessers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_hilo game_hilo_left_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_hilo
+    ADD CONSTRAINT game_hilo_left_id_fkey FOREIGN KEY (left_id) REFERENCES public.anime(id) ON DELETE SET NULL;
+
+
+--
+-- Name: game_hilo game_hilo_right_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_hilo
+    ADD CONSTRAINT game_hilo_right_id_fkey FOREIGN KEY (right_id) REFERENCES public.anime(id) ON DELETE SET NULL;
+
+
+--
+-- Name: game_hilo game_hilo_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_hilo
+    ADD CONSTRAINT game_hilo_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_hunts game_hunts_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_hunts
+    ADD CONSTRAINT game_hunts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_ledger game_ledger_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_ledger
+    ADD CONSTRAINT game_ledger_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_monster_hits game_monster_hits_monster_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_monster_hits
+    ADD CONSTRAINT game_monster_hits_monster_id_fkey FOREIGN KEY (monster_id) REFERENCES public.game_monsters(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_monster_hits game_monster_hits_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_monster_hits
+    ADD CONSTRAINT game_monster_hits_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_profiles game_profiles_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_profiles
+    ADD CONSTRAINT game_profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_purchases game_purchases_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_purchases
+    ADD CONSTRAINT game_purchases_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_puzzles game_puzzles_anime_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_puzzles
+    ADD CONSTRAINT game_puzzles_anime_id_fkey FOREIGN KEY (anime_id) REFERENCES public.anime(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_puzzles game_puzzles_theme_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_puzzles
+    ADD CONSTRAINT game_puzzles_theme_id_fkey FOREIGN KEY (theme_id) REFERENCES public.game_themes(id) ON DELETE SET NULL;
+
+
+--
+-- Name: game_themes game_themes_anime_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_themes
+    ADD CONSTRAINT game_themes_anime_id_fkey FOREIGN KEY (anime_id) REFERENCES public.anime(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_trades game_trades_from_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_trades
+    ADD CONSTRAINT game_trades_from_user_id_fkey FOREIGN KEY (from_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_trades game_trades_give_char_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_trades
+    ADD CONSTRAINT game_trades_give_char_id_fkey FOREIGN KEY (give_char_id) REFERENCES public.game_characters(mal_char_id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_trades game_trades_to_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_trades
+    ADD CONSTRAINT game_trades_to_user_id_fkey FOREIGN KEY (to_user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: game_trades game_trades_want_char_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.game_trades
+    ADD CONSTRAINT game_trades_want_char_id_fkey FOREIGN KEY (want_char_id) REFERENCES public.game_characters(mal_char_id) ON DELETE CASCADE;
 
 
 --

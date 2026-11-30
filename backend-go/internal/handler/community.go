@@ -7,6 +7,7 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -23,7 +24,7 @@ const (
 	// silently stopped at five pages no matter how many members existed, which
 	// with 169 accounts hid three quarters of them.
 	communityMembersLimit = 1000
-	forumListLimit     = 60
+	forumListLimit        = 60
 )
 
 // forumCategories is the fixed allowlist (the "Toate" filter is the frontend's
@@ -55,6 +56,22 @@ func (h *Handler) communityReviews(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"data": rows})
 }
+
+// GET /api/community/comments?offset=N — the Comentarii tab, a page at a time.
+func (h *Handler) communityComments(w http.ResponseWriter, r *http.Request) {
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	rows, more, err := h.repo.CommunityComments(r.Context(), communityCommentsPage, offset)
+	if err != nil {
+		httpx.Internal(w, "community comments", err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"data": rows, "hasMore": more})
+}
+
+const communityCommentsPage = 30
 
 // GET /api/community/activity?scope=friends|site — the activity feed.
 //

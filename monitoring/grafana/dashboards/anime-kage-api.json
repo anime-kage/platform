@@ -1,6 +1,6 @@
 {
   "uid": "animekage-api",
-  "title": "Anime-Kage \u00b7 API",
+  "title": "Anime-Kage · API",
   "tags": [
     "anime-kage"
   ],
@@ -462,6 +462,58 @@
             "type": "prometheus",
             "uid": "animekage-prom"
           }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Refused registrations by reason (per day)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "animekage-prom"
+      },
+      "description": "Why sign-ups were refused. invite_unknown or invite_expired climbing is worth a look; email_taken and password_invalid are normal.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "fillOpacity": 60,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "sum"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "interval": "1d",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "animekage-prom"
+          },
+          "refId": "A",
+          "legendFormat": "{{reason}}",
+          "expr": "sum by (reason) (increase(animekage_register_refused_total[1d]))"
         }
       ]
     }

@@ -70,6 +70,10 @@ const relatedCols = `
 	rel.image_url, rel.year, rel.type, rel.status, rel.episodes, rel.slug,
 	(SELECT count(*)::int FROM episodes e WHERE e.anime_id = rel.id) AS episode_count`
 
+// An edge targets either a MAL id (the AniList sync) or one of our own rows
+// (related_anime_id, hand-made links for titles MAL does not list), hence the
+// OR in every join below.
+//
 // AnimeRelations returns one anime's relations that resolve to a title we
 // actually have, newest-story-order irrelevant — the caller buckets them.
 //
@@ -80,7 +84,7 @@ func (r *Repo) AnimeRelations(ctx context.Context, animeID int) ([]model.Related
 	err := pgxscan.Select(ctx, r.pool, &rows, `
 		SELECT ar.relation, `+relatedCols+`
 		FROM anime_relations ar
-		JOIN anime rel ON rel.mal_id = ar.related_mal_id
+		JOIN anime rel ON rel.id = ar.related_anime_id OR rel.mal_id = ar.related_mal_id
 		WHERE ar.anime_id = $1 AND rel.id <> $1
 		ORDER BY rel.year NULLS LAST, rel.title`, animeID)
 	return rows, err
@@ -117,7 +121,7 @@ func (r *Repo) SeasonChain(ctx context.Context, animeID int) ([]model.RelatedAni
 			err := pgxscan.Get(ctx, r.pool, &next, `
 				SELECT ar.relation, `+relatedCols+`
 				FROM anime_relations ar
-				JOIN anime rel ON rel.mal_id = ar.related_mal_id
+				JOIN anime rel ON rel.id = ar.related_anime_id OR rel.mal_id = ar.related_mal_id
 				WHERE ar.anime_id = $1 AND ar.relation = $2
 				-- A television entry wins whenever there is one, and only then
 				-- does the year decide. A season chain is a run of seasons: when

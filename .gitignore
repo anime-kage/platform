@@ -74,3 +74,14 @@ yarn-error.log*
 
 # HTTP basic-auth hashes for the staging site. A hash is still a credential.
 nginx/auth/
+
+# Python bytecode caches (scripts/*.py)
+__pycache__/
+*.pyc
+
+# Timestamped config copies (docker-compose.prod.yml.bak.<epoch>)
+*.bak.*
+
+# Generated every 24h by ak-scanner-ban.sh from live traffic; runtime state,
+# not configuration. nginx reads it from disk.
+nginx/blocklist.conf

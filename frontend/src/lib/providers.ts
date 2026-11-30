@@ -79,3 +79,45 @@ export function sourceName(link: NamedSource, index = 0): string {
     `Sursa ${index + 1}`
   );
 }
+
+/**
+ * The host's own download page for an embed link, or null when the host has
+ * none we can build. Derived from the stored player URL, so every episode gets
+ * it without a second link per row.
+ *
+ * Only hosts whose page URL is a fixed rewrite of the embed URL are here. The
+ * page, not the file: Streamtape and Mp4Upload sign the real file address with
+ * a short-lived token, so a stored direct link would die within hours. VOE and
+ * the rest are left out until their download pages are confirmed by hand.
+ */
+export function downloadUrl(hostingUrl: string | undefined): string | null {
+  if (!hostingUrl) return null;
+  let u: URL;
+  try {
+    u = new URL(hostingUrl);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  const host = u.hostname.replace(/^www\./, '');
+  let m: RegExpMatchArray | null;
+  switch (host) {
+    case 'streamtape.com':
+      // /e/{id}[/{name}] → /v/{id}[/{name}]
+      if ((m = u.pathname.match(/^\/e\/([A-Za-z0-9]+)(\/.*)?$/)))
+        return `https://streamtape.com/v/${m[1]}${m[2] ?? ''}`;
+      return null;
+    case 'mp4upload.com':
+      // /embed-{id}.html → /{id}
+      if ((m = u.pathname.match(/^\/embed-([a-z0-9]+)\.html$/i)))
+        return `https://www.mp4upload.com/${m[1]}`;
+      return null;
+    case 'mega.nz':
+      // /embed/{id}#{key} → /file/{id}#{key}; without the key MEGA cannot
+      // decrypt the file, so a keyless link is no download at all.
+      if ((m = u.pathname.match(/^\/embed\/([A-Za-z0-9_-]+)$/)) && u.hash.length > 1)
+        return `https://mega.nz/file/${m[1]}${u.hash}`;
+      return null;
+  }
+  return null;
+}

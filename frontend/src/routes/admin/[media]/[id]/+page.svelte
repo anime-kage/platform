@@ -173,7 +173,7 @@
     try {
       const r = await api.syncEpisodesFromMAL(data.id);
       if (r.added === 0 && r.updated === 0) {
-        toast.info(`Nimic de schimbat — MAL listează ${r.found} episoade.`);
+        toast.info(`Nimic de schimbat. MAL listează ${r.found} episoade.`);
       } else {
         toast.success(`${r.added} adăugate, ${r.updated} completate (din ${r.found} pe MAL).`);
       }
@@ -285,7 +285,7 @@
     subUploading = true;
     try {
       const r = await api.uploadEpisodeSubtitle(episodeId, subFile, { language: subLang });
-      toast.success(`Subtitrare atașată — ${r.cues} replici.`);
+      toast.success(`Subtitrare atașată: ${r.cues} replici.`);
       subFile = null;
       const el = document.querySelector<HTMLInputElement>('.subform input[type=file]');
       if (el) el.value = '';
@@ -578,8 +578,8 @@
      someone else's iframe (so neither does). */
   const kindBadge = (l: ContentLink) =>
     l.kind === 'extract'
-      ? { label: 'Player propriu', cls: 'own', hint: 'Se redă în playerul Anime-Kage — subtitrare RO și skip intro/outro funcționează.' }
-      : { label: 'Player extern', cls: 'ext', hint: 'Se redă în player-ul gazdei (iframe) — fără subtitrarea noastră și fără skip intro.' };
+      ? { label: 'Player propriu', cls: 'own', hint: 'Se redă în playerul Anime-Kage: subtitrare RO și skip intro/outro funcționează.' }
+      : { label: 'Player extern', cls: 'ext', hint: 'Se redă în player-ul gazdei (iframe), fără subtitrarea noastră și fără skip intro.' };
 
   /** The small print under the name: the ref or path, quality, language. */
   const srcDetail = (l: ContentLink) =>
@@ -688,7 +688,7 @@
     </div>
 
     {#if (media === 'anime' ? episodes : chapters).length === 0}
-      <div class="empty slim"><p class="muted">Niciun {media === 'anime' ? 'episod' : 'capitol'} încă — adaugă primul mai sus.</p></div>
+      <div class="empty slim"><p class="muted">Niciun {media === 'anime' ? 'episod' : 'capitol'} încă. Adaugă primul mai sus.</p></div>
     {/if}
 
     <div class="entries">
@@ -782,7 +782,7 @@
               <p class="muted">Se încarcă…</p>
             {:else}
               <p class="src-help">
-                Sursele se încearcă <strong>în ordinea de mai jos</strong> — prima care
+                Sursele se încearcă <strong>în ordinea de mai jos</strong>: prima care
                 răspunde e cea redată. Săgețile schimbă ordinea.
               </p>
               {#each links as l, i (l.id)}
@@ -833,10 +833,10 @@
               <div class="lf-row">
                 <select bind:value={linkKind} title="Tipul sursei">
                   <option value="extract">
-                    {media === 'anime' ? 'Playerul nostru — cu subtitrare RO' : 'Readerul nostru'}
+                    {media === 'anime' ? 'Playerul nostru, cu subtitrare RO' : 'Readerul nostru'}
                   </option>
                   <option value="embed">
-                    {media === 'anime' ? 'Iframe de la host — fără subtitrarea noastră' : 'Iframe de la host'}
+                    {media === 'anime' ? 'Iframe de la host, fără subtitrarea noastră' : 'Iframe de la host'}
                   </option>
                 </select>
                 <input required type="url" bind:value={linkUrl} placeholder={urlHint} />
@@ -862,7 +862,7 @@
                 </div>
                 {#if media === 'anime'}
                   <p class="lf-note">
-                    Doar hosturile care trimit antetul CORS pot fi redate în playerul nostru —
+                    Doar hosturile care trimit antetul CORS pot fi redate în playerul nostru:
                     acolo ajung subtitrarea RO și marcajele de intro. Apasă <strong>Testează</strong>
                     înainte de a salva.
                   </p>
@@ -924,7 +924,7 @@
                   </button>
                 </div>
                 <p class="lf-note">
-                  .srt, .ass sau .vtt — se convertește în WebVTT la încărcare, fiindcă
+                  .srt, .ass sau .vtt. Se convertește în WebVTT la încărcare, fiindcă
                   playerul nu redă altceva. Reîncărcarea aceleiași limbi înlocuiește pista.
                   Se afișează doar pentru sursele <strong>redate în playerul nostru</strong>;
                   un <code>embed</code> nu poate purta subtitrarea noastră.

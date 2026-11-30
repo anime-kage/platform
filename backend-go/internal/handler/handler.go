@@ -19,6 +19,7 @@ import (
 	"animekage/backend/internal/httpx"
 	"animekage/backend/internal/jikan"
 	"animekage/backend/internal/mail"
+	"animekage/backend/internal/mal"
 	"animekage/backend/internal/mangaext"
 	"animekage/backend/internal/middleware"
 	"animekage/backend/internal/repo"
@@ -30,10 +31,18 @@ import (
 )
 
 type Handler struct {
-	repo    *repo.Repo
-	auth    *auth.Manager
-	jikan   *jikan.Client
-	anilist *anilist.Client // fallback metadata source when Jikan is down
+	presence presenceHub // who has which release open in the editor (presence.go)
+	// what failed to resolve lately, for the stream lookup (resolve_guard.go)
+	resolveGuard resolveGuard
+	repo         *repo.Repo
+	auth         *auth.Manager
+	jikan        *jikan.Client
+	anilist      *anilist.Client // fallback metadata source when Jikan is down
+	// mal is MyAnimeList's official API. It sits between Jikan and AniList:
+	// Jikan carries data the official API does not expose (episode lists,
+	// filler marks), but when Jikan's cache is cold this answers instead of
+	// failing. nil-safe — an unset MAL_CLIENT_ID just means it is skipped.
+	mal *mal.Client
 	// after a hard Jikan failure, skip it for a while so the AniList
 	// fallback answers instantly instead of after Jikan's retry budget
 	jikanDownUntil atomic.Int64 // unix seconds
@@ -46,6 +55,8 @@ type Handler struct {
 	// translator is nil when ANTHROPIC_API_KEY is unset — auto-translate 503s
 	translator  *translate.Translator
 	translating sync.Map // release id → *translationStatus (progress + result)
+	// when the admins were last told the pipeline paused for disk space (unix s)
+	autoDiskWarnedAt atomic.Int64
 	// hardsubbing holds the live encode fraction for burns in flight.
 	// Same shape and same reasoning as translating: it moves several times a
 	// second and nobody needs it after the fact, so it stays out of the database.
@@ -61,6 +72,11 @@ type Handler struct {
 	// throttle. Both are per-instance state — see chathub.go on scaling out.
 	chat      *chatHub
 	chatLimit *chatLimiter
+	// streamsDone closes when the server starts shutting down, so long-lived
+	// streams (chat) end at once and their viewers reconnect to the copy that
+	// is taking over, instead of holding this one open until the drain gives up.
+	streamsDone  chan struct{}
+	closeStreams sync.Once
 	// mail sends password resets. Never nil — with SMTP unconfigured it logs
 	// the message instead, which is what makes reset testable in dev.
 	mail *mail.Sender
@@ -78,6 +94,7 @@ func New(pool *pgxpool.Pool, am *auth.Manager, cfg *config.Config) *Handler {
 		auth:      am,
 		jikan:     jikan.NewClient(),
 		anilist:   anilist.NewClient(),
+		mal:       mal.NewClient(cfg.MALClientID),
 		resolver:  resolver.Default(),
 		mangaext:  mangaext.Default(cfg.MangadexBaseURL),
 		aniskip:   aniskip.NewClient(base),
@@ -105,6 +122,7 @@ func New(pool *pgxpool.Pool, am *auth.Manager, cfg *config.Config) *Handler {
 	} else {
 		h.storage = st
 	}
+	h.streamsDone = make(chan struct{})
 	return h
 }
 
@@ -136,4 +154,11 @@ func notFoundOr(w http.ResponseWriter, err error, msg, action string) {
 		return
 	}
 	httpx.Internal(w, action, err)
+}
+
+// CloseStreams ends every open stream. Registered with the HTTP server's
+// shutdown, which otherwise waits on them: a chat stream never finishes by
+// itself, so each one kept a stopping copy alive for the whole drain.
+func (h *Handler) CloseStreams() {
+	h.closeStreams.Do(func() { close(h.streamsDone) })
 }

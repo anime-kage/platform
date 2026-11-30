@@ -38,7 +38,8 @@ services:
     build:
       context: ./backend-go
       dockerfile: Dockerfile
-    container_name: anime-kage-backend
+    # No container_name: the zero-downtime rollout (scripts/rollout.sh) runs a
+    # second copy during a swap, and two containers cannot share one name.
     environment:
       - DATABASE_URL=postgresql://${DB_USER:-anime_user}:${DB_PASSWORD}@postgres:5432/${DB_NAME:-anime_kage}
       - JWT_SECRET=${JWT_SECRET}
@@ -61,8 +62,18 @@ services:
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       # auto-translate; unset = the endpoint answers 503
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      # the model it uses; unset = Claude Sonnet 5 (config.go)
+      - TRANSLATE_MODEL=${TRANSLATE_MODEL:-}
       # GIF picker. Unset = the feature is simply off (endpoints 503, button hidden).
       - GIPHY_API_KEY=${GIPHY_API_KEY}
+      # MyAnimeList oficial, folosit cand Jikan da 504 pe o intrare.
+      # Opțional: gol inseamna doar ca sursa nu e folosita.
+      - MAL_CLIENT_ID=${MAL_CLIENT_ID:-}
+      # the automatic episode pipeline (backend-go/internal/handler/auto.go);
+      # off until AUTO_PIPELINE=true is set in .env
+      - STREAMTAPE_LOGIN=${STREAMTAPE_LOGIN:-}
+      - STREAMTAPE_KEY=${STREAMTAPE_KEY:-}
+      - AUTO_PIPELINE=${AUTO_PIPELINE:-false}
       # allowlist for iframe/content-link hosts; empty = any public https host
       - CONTENT_HOSTS=${CONTENT_HOSTS}
       # own-scanlation page storage; all-or-nothing, off if unset
@@ -145,6 +156,7 @@ services:
     environment:
       - DATABASE_URL=postgresql://${DB_USER:-anime_user}:${DB_PASSWORD}@postgres:5432/${DB_NAME:-anime_kage}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - MAL_CLIENT_ID=${MAL_CLIENT_ID:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -200,6 +212,8 @@ services:
       # what you want on a server with other channels in it.
       - DISCORD_GACHA_CHANNEL_ID=${DISCORD_GACHA_CHANNEL_ID}
       - DISCORD_HUNT_CHANNEL_ID=${DISCORD_HUNT_CHANNEL_ID}
+      # a card per published release; empty = off (cmd/discordbot/releases.go)
+      - DISCORD_RELEASES_CHANNEL_ID=${DISCORD_RELEASES_CHANNEL_ID:-}
       # DISCORD_UNLIMITED_IDS is deliberately absent: it bypasses every game
       # cooldown and belongs only on staging.
       - INVITE_TTL=${INVITE_TTL:-7d}
@@ -222,7 +236,8 @@ services:
       args:
         # baked into the client bundle: the public origin (Caddy proxies /api)
         - VITE_API_URL=${PUBLIC_URL:-http://localhost}
-    container_name: anime-kage-frontend
+    # No container_name: the zero-downtime rollout (scripts/rollout.sh) runs a
+    # second copy during a swap, and two containers cannot share one name.
     environment:
       # SSR load functions reach the backend over the docker network
       - API_URL=http://backend:3000
@@ -257,6 +272,9 @@ services:
   nginx:
     image: nginx:1.27-alpine
     container_name: anime-kage-nginx
+    # default: production. staging-edge: staging's web containers, kept off
+    # production's network (see docker-compose.staging.yml, networks.web).
+    networks: [default, staging-edge]
     ports:
       - "80:80"
       - "443:443"
@@ -409,3 +427,10 @@ volumes:
   grafana_data:
   uploads_data:
   staging_data:
+
+networks:
+  # Created once, outside Compose, and shared with the staging stack:
+  #   docker network create anime-kage-staging-edge
+  staging-edge:
+    name: anime-kage-staging-edge
+    external: true
