@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { activeCompanion } from '$lib/stores/companion';
   import { goto } from '$app/navigation';
   import PosterCard from '$lib/components/PosterCard.svelte';
   import api from '$lib/api';
@@ -258,7 +259,14 @@
         {/if}
         <div class="mast-who">
           <p class="kick">Profilul tău</p>
-          <h1>{auth.user.username}</h1>
+          <h1>
+            {auth.user.username}
+            {#if $activeCompanion}
+              <a href="/arcade?tab=companions" title={`Pokémonul tău: ${$activeCompanion.shown.name}`}>
+                <img class="h-poke" src={`/companions/${$activeCompanion.shown.id}.webp`} alt={$activeCompanion.shown.name} />
+              </a>
+            {/if}
+          </h1>
           <p class="net">
             <a class="ni" href={`/user/${auth.user.username}/urmaritori`}><strong>{network?.followers ?? 0}</strong> urmăritori</a>
             <a class="ni" href={`/user/${auth.user.username}/urmariti`}><strong>{network?.following ?? 0}</strong> urmărești</a>
@@ -439,7 +447,7 @@
         {:else}
           <a class="empty-cta" href="/profile/edit#favorite">
             <span class="cta-t">Alege-ți titlurile favorite</span>
-            <span class="cta-m">Până la 5 anime sau manga, afișate aici — vitrina ta.</span>
+            <span class="cta-m">Până la 5 anime sau manga, afișate aici, în vitrina ta.</span>
           </a>
         {/if}
       </section>
@@ -628,6 +636,11 @@
   .since { font-family: var(--font-mono); font-size: var(--fs-caption); color: var(--text-muted); }
 
   .mast-side { display: flex; gap: 9px; flex-wrap: wrap; flex: 0 0 auto; justify-content: flex-end; }
+  /* phones: the buttons take their own full-width row and wrap inside it,
+     instead of running past the edge as one unshrinkable group */
+  @media (max-width: 640px) {
+    .mast-side { flex: 1 1 100%; justify-content: flex-start; }
+  }
   .btn {
     font-weight: var(--fw-semibold); font-size: var(--fs-caption);
     padding: 9px 16px; border-radius: var(--radius-md); cursor: pointer; white-space: nowrap;
@@ -836,4 +849,6 @@
     .trow-l { flex-basis: 108px; }
     .act-d { font-size: var(--fs-micro); }
   }
+  /* your Pokémon, beside your name: small, like a badge; opens the collection */
+  .h-poke { display: inline-block; width: 1.1em; height: 1.1em; object-fit: contain; vertical-align: -0.12em; margin-left: 0.2em; }
 </style>

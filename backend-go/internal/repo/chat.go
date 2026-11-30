@@ -10,11 +10,15 @@ import (
 
 	"github.com/georgysavva/scany/v2/pgxscan"
 
+	"animekage/backend/internal/games"
 	"animekage/backend/internal/model"
 )
 
+// companion is the sender's active Pokémon as it is now (not when the message
+// was sent): a small picture beside the name.
 const chatCols = `m.id, m.body, m.reply_to_user, m.reply_to_excerpt, m.reply_to_id, m.created_at,
-	u.id AS user_id, u.username, u.role, u.avatar_url, m.pinned_at`
+	u.id AS user_id, u.username, u.role, u.avatar_url, m.pinned_at,
+	(SELECT gc.shown FROM game_companions gc WHERE gc.user_id = u.id AND gc.active) AS companion`
 
 // RecentChatMessages returns the newest messages oldest-first — the order the
 // panel renders. Deleted rows are tombstones and never come back.
@@ -28,6 +32,9 @@ func (r *Repo) RecentChatMessages(ctx context.Context, limit int) ([]model.ChatM
 			ORDER BY m.id DESC
 			LIMIT $1
 		) recent ORDER BY id`, limit)
+	for i := range rows {
+		nameCompanion(&rows[i])
+	}
 	return rows, err
 }
 
@@ -55,6 +62,7 @@ func (r *Repo) InsertChatMessage(ctx context.Context, userID int, body string, r
 	if err != nil {
 		return nil, err
 	}
+	nameCompanion(&m)
 	return &m, nil
 }
 
@@ -216,5 +224,16 @@ func (r *Repo) PinnedChatMessage(ctx context.Context) (*model.ChatMessage, error
 		}
 		return nil, err
 	}
+	nameCompanion(&m)
 	return &m, nil
+}
+
+// nameCompanion fills in the name of the sender's Pokémon, for the tooltip.
+func nameCompanion(m *model.ChatMessage) {
+	if m.Companion == nil {
+		return
+	}
+	if sp, ok := games.CompanionByID(*m.Companion); ok {
+		m.CompanionName = sp.Name
+	}
 }

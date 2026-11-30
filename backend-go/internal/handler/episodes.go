@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -74,11 +75,14 @@ var fileHostLocale = regexp.MustCompile(`(?i)^/([a-z]{2})/`)
 
 // embedHosts maps a host's first label to its player path, with {code} and
 // {locale} filled in from what was pasted. Verified against a live upload:
-// Filemoon July 2026, Playmogo (a DoodStream domain) July 2026.
+// Filemoon July 2026, Playmogo (a DoodStream domain) July 2026, Streamtape
+// October 2026 (its share link is /v/{code}/{file name}; the file name is not
+// needed by the player).
 var embedHosts = map[string]string{
 	"filemoon":   "/{locale}/{code}/embed",
 	"moonplayer": "/{locale}/{code}/embed",
 	"playmogo":   "/e/{code}",
+	"streamtape": "/e/{code}",
 	"vtbe":       "/embed-{code}.html",
 }
 
@@ -222,11 +226,25 @@ func (h *Handler) syncEpisodesFromMAL(w http.ResponseWriter, r *http.Request) {
 				"Nici MyAnimeList, nici AniList nu au episoade pentru seria asta acum. Încearcă mai târziu.")
 			return
 		}
+		// Bounded by what MAL says the series runs to. AniList's
+		// streamingEpisodes is the streaming site's flat listing and keeps
+		// counting across seasons instead of restarting, so Tower of God
+		// season 1 lists all 26 episodes of seasons 1 and 2 — unbounded, that
+		// created episodes 14-26 against season 1 with season 2's titles and no
+		// sources. A nil or zero Episodes means MAL does not know the length
+		// either (normal while airing) and nothing is dropped.
 		eps = eps[:0]
 		for num, title := range titles {
+			if num <= 0 {
+				continue
+			}
+			if a.Episodes != nil && *a.Episodes > 0 && num > *a.Episodes {
+				continue
+			}
 			t := title
 			eps = append(eps, jikan.EpisodeData{Number: num, Title: &t})
 		}
+		sort.Slice(eps, func(i, j int) bool { return eps[i].Number < eps[j].Number })
 		fromAniList = true
 	}
 

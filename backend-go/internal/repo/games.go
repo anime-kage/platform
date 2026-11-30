@@ -165,42 +165,45 @@ func (r *Repo) AwardXPGold(ctx context.Context, userID, xp, gold int, reason, re
 // PuzzleRow is one day's puzzle joined to the answer's display data. Answer
 // fields are only ever copied into a response once that player is finished.
 type PuzzleRow struct {
-	ID        int64     `db:"id"`
-	Mode      string    `db:"mode"`
-	PlayDate  time.Time `db:"play_date"`
-	AnimeID   int       `db:"anime_id"`
-	Title     string    `db:"title"`
-	TitleEn   *string   `db:"title_english"`
-	TitleRo   *string   `db:"title_romanian"`
-	ImageURL  *string   `db:"image_url"`
-	Year      *int      `db:"year"`
-	Type      *string   `db:"type"`
-	Episodes  *int      `db:"episodes"`
+	ID       int64     `db:"id"`
+	Mode     string    `db:"mode"`
+	PlayDate time.Time `db:"play_date"`
+	AnimeID  int       `db:"anime_id"`
+	Title    string    `db:"title"`
+	TitleEn  *string   `db:"title_english"`
+	TitleRo  *string   `db:"title_romanian"`
+	ImageURL *string   `db:"image_url"`
+	Year     *int      `db:"year"`
+	Type     *string   `db:"type"`
+	Episodes *int      `db:"episodes"`
 	// genres/studios are text[] in Postgres, not text.
-	Genres    []string  `db:"genres"`
-	Studios   []string  `db:"studios"`
-	Score     *float64  `db:"score"`
-	Slug      *string   `db:"slug"`
+	Genres  []string `db:"genres"`
+	Studios []string `db:"studios"`
+	Score   *float64 `db:"score"`
+	Slug    *string  `db:"slug"`
 	// theme mode only
 	ThemeSlug  *string `db:"theme_slug"`
 	ThemeSong  *string `db:"theme_song"`
 	ThemeAudio *string `db:"theme_audio"`
 	ThemeVideo *string `db:"theme_video"`
-	Synopsis  *string   `db:"synopsis"`
+	// The same song from a second provider, played when the first one fails.
+	ThemeAudioAlt *string `db:"theme_audio_alt"`
+	ThemeVideoAlt *string `db:"theme_video_alt"`
+	Synopsis      *string `db:"synopsis"`
 	// The catalogue keeps a translated synopsis where one exists; the hint
 	// should read like the rest of the site, not fall back to English.
-	SynopsisRo *string  `db:"synopsis_romanian"`
+	SynopsisRo *string `db:"synopsis_romanian"`
 	// attempt state, null when the player has never opened this one
-	Guesses   *string    `db:"guesses"`
-	SolvedAt  *time.Time `db:"solved_at"`
-	GaveUp    *bool      `db:"gave_up"`
-	AwardedXp *int       `db:"awarded_xp"`
-	UsedHint  *bool      `db:"used_hint"`
-	CharIDs   []int      `db:"char_ids"`
-	CharAnswers *string  `db:"char_answers"`
+	Guesses     *string    `db:"guesses"`
+	SolvedAt    *time.Time `db:"solved_at"`
+	GaveUp      *bool      `db:"gave_up"`
+	AwardedXp   *int       `db:"awarded_xp"`
+	UsedHint    *bool      `db:"used_hint"`
+	CharIDs     []int      `db:"char_ids"`
+	CharAnswers *string    `db:"char_answers"`
 	// Grupe: the four hidden groups, as written by the generator. Never sent
 	// to the browser wholesale -- the handler reveals a group only once found.
-	Groups    *string    `db:"groups"`
+	Groups *string `db:"groups"`
 }
 
 const puzzleCols = `p.id, p.mode, p.play_date,
@@ -212,6 +215,7 @@ const puzzleCols = `p.id, p.mode, p.play_date,
 	a.episodes, a.genres, a.studios, a.score, a.slug, a.synopsis, a.synopsis_romanian,
 	th.slug AS theme_slug, th.song_title AS theme_song,
 	th.audio_url AS theme_audio, th.video_url AS theme_video,
+	th.alt_audio_url AS theme_audio_alt, th.alt_video_url AS theme_video_alt,
 	att.guesses::text AS guesses, att.solved_at, att.gave_up, att.awarded_xp,
 	att.used_hint, p.char_ids, att.char_answers::text AS char_answers,
 	p.groups::text AS groups`
@@ -348,7 +352,9 @@ func (r *Repo) EnsurePuzzles(ctx context.Context, modes []string, days int) (int
 					         SELECT 1 FROM game_puzzles gp
 					          WHERE gp.theme_id = th.id
 					            AND gp.play_date > CURRENT_DATE - 120)
-					 ORDER BY random()
+					 -- A song with a backup source first: with one provider it
+					 -- is a day with no game the moment that provider is down.
+					 ORDER BY (th.alt_audio_url IS NULL), random()
 					 LIMIT 1
 					ON CONFLICT (mode, play_date) DO NOTHING`, mode, back)
 				if terr != nil {
@@ -527,7 +533,6 @@ func (r *Repo) Cards(ctx context.Context, ids []int) (map[int]CardRow, error) {
 	return out, nil
 }
 
-
 // SolvedWithGuesses counts solves that used at most n guesses -- the skill
 // badges, as opposed to the persistence ones.
 func (r *Repo) SolvedWithGuesses(ctx context.Context, userID, maxGuesses int) (int, error) {
@@ -702,7 +707,21 @@ func (r *Repo) FamilyOf(ctx context.Context, animeID int) (map[int]bool, error) 
 	// hops. Measured over the top 60 series this averages 4.1 entries and peaks
 	// at 16 (Bleach, which really does have that many arcs and films), so it
 	// does not run away into unrelated shows.
-	err := pgxscan.Select(ctx, r.pool, &ids, `
+	err := pgxscan.Select(ctx, r.pool, &ids, familyCTE+`
+		SELECT DISTINCT a.id FROM fam JOIN anime a ON a.mal_id = fam.mal_id`, animeID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// familyCTE is FamilyOf's walk (see there), ending in the MAL ids of every
+// entry in the franchise, held or not. $1 is our anime id.
+const familyCTE = `
 		WITH RECURSIVE fam(mal_id, depth) AS (
 		  SELECT a.mal_id, 0 FROM anime a WHERE a.id = $1::int
 		  UNION
@@ -713,6 +732,7 @@ func (r *Repo) FamilyOf(ctx context.Context, animeID int) (map[int]bool, error) 
 		        FROM anime a
 		        JOIN anime_relations r ON r.anime_id = a.id
 		       WHERE a.mal_id = f.mal_id
+		         AND r.related_mal_id IS NOT NULL -- local-only links have no MAL id
 		         AND r.relation IN ('SEQUEL','PREQUEL','SIDE_STORY','PARENT',
 		                            'ALTERNATIVE','SUMMARY','SPIN_OFF')
 		      UNION
@@ -724,9 +744,14 @@ func (r *Repo) FamilyOf(ctx context.Context, animeID int) (map[int]bool, error) 
 		                            'ALTERNATIVE','SUMMARY','SPIN_OFF')
 		    ) nxt ON true
 		   WHERE f.depth < 8
-		)
-		SELECT DISTINCT a.id FROM fam JOIN anime a ON a.mal_id = fam.mal_id`, animeID)
-	if err != nil {
+		)`
+
+// FamilyMalIDs is FamilyOf in MAL ids, for matching against sources that know
+// MAL's ids but not ours. It includes entries we do not hold.
+func (r *Repo) FamilyMalIDs(ctx context.Context, animeID int) (map[int]bool, error) {
+	ids := []int{}
+	if err := pgxscan.Select(ctx, r.pool, &ids, familyCTE+`
+		SELECT DISTINCT mal_id FROM fam WHERE mal_id IS NOT NULL`, animeID); err != nil {
 		return nil, err
 	}
 	out := make(map[int]bool, len(ids))
@@ -734,6 +759,30 @@ func (r *Repo) FamilyOf(ctx context.Context, animeID int) (map[int]bool, error) 
 		out[id] = true
 	}
 	return out, nil
+}
+
+// CharImageRow is what repairing a character's picture needs to know.
+type CharImageRow struct {
+	Name     string `db:"name"`
+	ImageURL string `db:"image_url"`
+	AnimeID  int    `db:"anime_id"`
+}
+
+// CharForImage loads one character for CharImage repair; pgx.ErrNoRows when unknown.
+func (r *Repo) CharForImage(ctx context.Context, malCharID int) (CharImageRow, error) {
+	var c CharImageRow
+	err := pgxscan.Get(ctx, r.pool, &c,
+		`SELECT name, image_url, anime_id FROM game_characters WHERE mal_char_id = $1`, malCharID)
+	return c, err
+}
+
+// SetCharImage replaces a character's picture, only if it is still the one the
+// caller found broken, so two repairs racing cannot undo each other.
+func (r *Repo) SetCharImage(ctx context.Context, malCharID int, oldURL, newURL string) error {
+	_, err := r.pool.Exec(ctx,
+		`UPDATE game_characters SET image_url = $3 WHERE mal_char_id = $1 AND image_url = $2`,
+		malCharID, oldURL, newURL)
+	return err
 }
 
 // LeaderRow is one line of the arcade leaderboard.

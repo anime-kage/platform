@@ -18,6 +18,9 @@ type User struct {
 	Role           string        `db:"role" json:"role"`
 	CreatedAt      time.Time     `db:"created_at" json:"createdAt"`
 	UpdatedAt      time.Time     `db:"updated_at" json:"updatedAt"`
+	// OwnedThemes is the site themes bought in the arcade shop. Filled only on
+	// /api/auth/me and login, the two answers the header's theme button reads.
+	OwnedThemes []string `db:"-" json:"ownedThemes,omitempty"`
 }
 
 type FavoriteRef struct {
@@ -184,7 +187,7 @@ type SkipMark struct {
 }
 
 // Release is one translator's episode in flight through the pipeline
-//: video + EN sub in staging, RO draft
+// : video + EN sub in staging, RO draft
 // as subtitle_events rows. StagingPath is server-internal — never in JSON.
 type Release struct {
 	ID int `db:"id" json:"id"`
@@ -198,13 +201,17 @@ type Release struct {
 	ProposedTitle *string  `db:"proposed_title" json:"proposedTitle,omitempty"`
 	EpisodeNumber *int     `db:"episode_number" json:"episodeNumber,omitempty"`
 	ChapterNumber *float64 `db:"chapter_number" json:"chapterNumber,omitempty"`
-	UploaderID    int      `db:"uploader_id" json:"uploaderId"`
+	UploaderID    int      `db:"uploader_id" json:"uploaderId"` // 0: automatic, not verified yet
 	ReviewerID    *int     `db:"reviewer_id" json:"reviewerId,omitempty"`
 	// who this release is routed to for verification — a soft rule: it
 	// filters queues, and coordinators/admins can always act and reassign
-	AssignedVerifierID *int    `db:"assigned_verifier_id" json:"assignedVerifierId,omitempty"`
-	State              string  `db:"state" json:"state"`
-	StagingPath        *string `db:"staging_path" json:"-"`
+	AssignedVerifierID *int   `db:"assigned_verifier_id" json:"assignedVerifierId,omitempty"`
+	State              string `db:"state" json:"state"`
+	// Auto: made by the automatic pipeline (migration 0076). Approving one
+	// burns, uploads and publishes it without a coordinator; a translator's
+	// upload never has it set.
+	Auto        bool    `db:"auto" json:"auto"`
+	StagingPath *string `db:"staging_path" json:"-"`
 	// R2Key is set when the video lives in the bucket rather than on local disk.
 	// Exactly one of R2Key / StagingPath carries the source video.
 	R2Key       *string   `db:"r2_key" json:"-"`
@@ -243,6 +250,11 @@ type SubtitleEvent struct {
 	EnText    string `db:"en_text" json:"enText"`
 	RoText    string `db:"ro_text" json:"roText"`
 	Edited    bool   `db:"edited" json:"edited"`
+	// Position on screen: "bottom" (default) or "top".
+	Position string `db:"position" json:"position"`
+	// Align is the 3x3 placement, 1-9 as in ASS ({\anN}); 2 is bottom centre.
+	// Position is kept in step with it for the backend running during a deploy.
+	Align int `db:"align" json:"align"`
 }
 
 // UserList is a curated custom list ("Liste") — editorial collections,
@@ -477,6 +489,23 @@ type CommunityReview struct {
 	Title      UserReviewTitle `db:"title" json:"title"`
 }
 
+// CommunityComment is one row of the Comentarii tab: a comment from anywhere
+// on the site, with where it was posted so the row can link back there.
+type CommunityComment struct {
+	ID           int         `db:"id" json:"id"`
+	Content      string      `db:"content" json:"content"`
+	CreatedAt    time.Time   `db:"created_at" json:"createdAt"`
+	LikesCount   int         `db:"likes_count" json:"likesCount"`
+	RepliesCount int         `db:"replies_count" json:"repliesCount"`
+	IsReply      bool        `db:"is_reply" json:"isReply"`
+	Kind         string      `db:"kind" json:"kind"` // anime | episode | manga | chapter | review | announcement
+	Target       string      `db:"target" json:"target"`
+	Detail       *string     `db:"detail" json:"detail,omitempty"` // "Episodul 3", "Capitolul 12", "Recenzia lui X"
+	Link         string      `db:"link" json:"link"`
+	ImageURL     *string     `db:"image_url" json:"imageUrl,omitempty"`
+	User         CommentUser `db:"user" json:"user"`
+}
+
 // ActivityEvent is one line of the friends-only Activity feed. Verb is a
 // pre-rendered Romanian phrase; Meta is an optional trailing badge ("★ 9").
 type ActivityEvent struct {
@@ -518,6 +547,8 @@ type HallEntry struct {
 // approval with no recorded reviewer, or a release published before
 // published_by existed.
 type ReleaseCredits struct {
+	// the published release they are read from; admins edit the credits by it
+	ReleaseID   int          `json:"releaseId,omitempty"`
 	Translator  *CommentUser `json:"translator"`
 	Verifier    *CommentUser `json:"verifier"`
 	Coordinator *CommentUser `json:"coordinator"`
@@ -573,6 +604,8 @@ type ScheduleSlot struct {
 	ScheduledAt   time.Time `db:"scheduled_at" json:"scheduledAt"`
 	Note          *string   `db:"note" json:"note,omitempty"`
 	CreatedByName *string   `db:"created_by_name" json:"createdByName,omitempty"`
+	// put there by the automatic pipeline: only its day is meant, not its hour
+	Auto bool `db:"auto" json:"auto"`
 
 	Title         string  `db:"title" json:"title"`
 	TitleEnglish  *string `db:"title_english" json:"titleEnglish,omitempty"`
@@ -665,22 +698,27 @@ type Notification struct {
 // ReplyToUser/ReplyToExcerpt are a snapshot of what was answered, not a link:
 // the quote must not change or disappear when the original does.
 type ChatMessage struct {
-	ID             int64     `db:"id" json:"id"`
-	Body           string    `db:"body" json:"body"`
-	ReplyToUser    *string   `db:"reply_to_user" json:"replyToUser,omitempty"`
-	ReplyToExcerpt *string   `db:"reply_to_excerpt" json:"replyToExcerpt,omitempty"`
+	ID             int64   `db:"id" json:"id"`
+	Body           string  `db:"body" json:"body"`
+	ReplyToUser    *string `db:"reply_to_user" json:"replyToUser,omitempty"`
+	ReplyToExcerpt *string `db:"reply_to_excerpt" json:"replyToExcerpt,omitempty"`
 	// The message this one answers, so the client can scroll to it. Nil for
 	// replies sent before this existed, and for replies whose target has since
 	// been deleted — the quote text still renders, it just is not clickable.
-	ReplyToID *int64 `db:"reply_to_id" json:"replyToId,omitempty"`
-	CreatedAt      time.Time `db:"created_at" json:"createdAt"`
-	UserID         int       `db:"user_id" json:"userId"`
-	Username       string    `db:"username" json:"username"`
-	Role           string    `db:"role" json:"role"`
-	AvatarURL      *string   `db:"avatar_url" json:"avatarUrl,omitempty"`
+	ReplyToID *int64    `db:"reply_to_id" json:"replyToId,omitempty"`
+	CreatedAt time.Time `db:"created_at" json:"createdAt"`
+	UserID    int       `db:"user_id" json:"userId"`
+	Username  string    `db:"username" json:"username"`
+	Role      string    `db:"role" json:"role"`
+	AvatarURL *string   `db:"avatar_url" json:"avatarUrl,omitempty"`
 	// Set only on the one pinned message. The client uses its presence rather
 	// than a separate flag, so a pin cannot disagree with the message it is on.
 	PinnedAt *time.Time `db:"pinned_at" json:"pinnedAt,omitempty"`
+	// The sender's active Pokémon (a species id; its picture is
+	// /companions/{id}.webp), nil when they have none.
+	Companion *int `db:"companion" json:"companion,omitempty"`
+	// its name, for the tooltip (filled in by the repo, not a column)
+	CompanionName string `db:"-" json:"companionName,omitempty"`
 }
 
 // ChatRestriction is a live-chat timeout or ban — the room's own mute list,

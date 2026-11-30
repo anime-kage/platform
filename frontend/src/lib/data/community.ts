@@ -97,7 +97,7 @@ export const REQUEST_SEEDS: RequestSeed[] = [
   { id: 1, title: 'Vinland Saga: Sezonul 3', type: 'Anime', note: 'Continuarea poveștii lui Thorfinn.', votes: 342, status: 'in-lucru' },
   { id: 2, title: 'Vagabond', type: 'Manga', note: 'Capodopera lui Takehiko Inoue, fără sub RO complet.', votes: 257, status: 'aprobat' },
   { id: 3, title: 'Monster', type: 'Anime', note: 'Thriller psihologic clasic de Naoki Urasawa.', votes: 188, status: 'in-asteptare' },
-  { id: 4, title: 'Berserk (2016) — recolorat', type: 'Manga', note: 'Capitolele color, HD.', votes: 141, status: 'in-asteptare' },
+  { id: 4, title: 'Berserk (2016), recolorat', type: 'Manga', note: 'Capitolele color, HD.', votes: 141, status: 'in-asteptare' },
   { id: 5, title: 'Kaiji: Ultimate Survivor', type: 'Anime', note: '', votes: 97, status: 'in-asteptare' },
   { id: 6, title: 'Made in Abyss: sezoanele noi', type: 'Anime', note: '', votes: 64, status: 'respins' }
 ];
@@ -142,5 +142,5 @@ export const FEATURES = [
   { k: '01', title: 'Liste & colecții', text: 'Creează liste curate, urmărește-ți jurnalul și descoperă ce iubește comunitatea.' },
   { k: '02', title: 'Recenzii & scoruri', text: 'Notează, scrie recenzii și vezi opiniile sincere ale altor fani.' },
   { k: '03', title: 'Forum & chat live', text: 'Discută teorii, întreabă și socializează în timp real cu alți membri.' },
-  { k: '04', title: 'Calendar de difuzare', text: 'Nu rata niciun episod — programul săptămânal, mereu la zi.' }
+  { k: '04', title: 'Calendar de difuzare', text: 'Nu rata niciun episod: programul săptămânal, mereu la zi.' }
 ];

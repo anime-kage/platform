@@ -441,7 +441,7 @@
           <span class="slot-main">
             <span class="slot-t">{displayName(s)}</span>
             <span class="slot-e">
-              Episodul {s.episodeNumber} · {timeLabel(s.scheduledAt)}
+              Episodul {s.episodeNumber}{#if !s.auto} · {timeLabel(s.scheduledAt)}{/if}
               {#if s.note}<span class="slot-note">{s.note}</span>{/if}
             </span>
           </span>
@@ -532,6 +532,23 @@
   }
   /* ---- latest releases (poster cards) ---- */
   .cell { flex: 0 0 160px; scroll-snap-align: start; }
+
+  /* Phones: rows run to the screen edges and snap card by card, with a
+     partly visible card at the edge to say "there is more this way". */
+  @media (max-width: 640px) {
+    .row {
+      gap: 12px;
+      margin-inline: -1rem;
+      padding-inline: 1rem;
+      scroll-padding-inline: 1rem;
+      scroll-snap-type: x mandatory;
+      scrollbar-width: none;
+      overscroll-behavior-x: contain;
+    }
+    .row::-webkit-scrollbar { display: none; }
+    .cell { flex-basis: 40vw; }
+    .cw-wrap { flex-basis: 78vw; }
+  }
 
   /* ---- continue watching ---- */
   /* The wrapper exists only to position the dismiss button over the card.

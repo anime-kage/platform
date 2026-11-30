@@ -114,7 +114,7 @@
   const waitsLong = (r: Release) => Date.now() - new Date(r.updatedAt).getTime() > 2 * 24 * 3_600_000;
 
   const checklist = [
-    'Diacritice complete — ă î ș ț â',
+    'Diacritice complete: ă î ș ț â',
     'Timpii se potrivesc cu redarea',
     'Maxim 42 de caractere pe rând',
     'Ton consecvent cu restul seriei',
@@ -140,7 +140,7 @@
         <h1>Verificare</h1>
         <p class="sub">
           {#if showAll}
-            Tot ce e în pipeline, indiferent cui i-a fost rutat — vezi cine ține coada pe loc.
+            Tot ce e în pipeline, indiferent cui i-a fost rutat. Vezi cine ține coada pe loc.
           {:else}
             Release-urile rutate către tine (plus cele nealocate), în ordinea vechimii.
             Deschizi, corectezi pe loc, apoi aprobi sau returnezi cu note.
@@ -184,7 +184,7 @@
               <div class="hero">
                 <span class="poster lg" style={poster(nextUp)}></span>
                 <div class="hero-main">
-                  <span class="h-title">{seriesName(nextUp)} <span class="dim">— {numLabel(nextUp)}</span></span>
+                  <span class="h-title">{seriesName(nextUp)} <span class="dim">· {numLabel(nextUp)}</span></span>
                   <span class="h-meta">
                     tradus de <Person name={nextUp.uploaderName} self={nextUp.uploaderId === mine} /> · {sizeLabel(nextUp)}
                     {#if showAll && nextUp.assignedVerifierName}
@@ -203,7 +203,7 @@
               <h2 class="s-label">Coada de verificare</h2>
               <div class="empty-hero">
                 <h2>Nimic de verificat</h2>
-                <p>Coada e goală — primești de lucru când un traducător trimite un release.</p>
+                <p>Coada e goală. Primești de lucru când un traducător trimite un release.</p>
               </div>
             </section>
           {/if}
@@ -216,7 +216,7 @@
                   <div class="lrow">
                     <span class="poster sm" style={poster(rel)}></span>
                     <span class="l-main">
-                      <span class="l-title">{seriesName(rel)} <span class="dim">— {numLabel(rel)}</span></span>
+                      <span class="l-title">{seriesName(rel)} <span class="dim">· {numLabel(rel)}</span></span>
                       <span class="l-meta">de <Person name={rel.uploaderName} self={rel.uploaderId === mine} /> · {sizeLabel(rel)}</span>
                     </span>
                     <span class="l-meta" class:late={waitsLong(rel)}>așteaptă de {waitedFor(rel.updatedAt)}</span>
@@ -254,7 +254,7 @@
                       <span class="pill {rel.state === 'changes_requested' ? 'warn' : 'ok'}">
                         {rel.state === 'changes_requested' ? 'returnat' : rel.state === 'published' ? 'publicat' : 'aprobat'}
                       </span>
-                      <a class="p-title" href="/verify/{rel.id}">{seriesName(rel)} <span class="dim">— {numLabel(rel)}</span></a>
+                      <a class="p-title" href="/verify/{rel.id}">{seriesName(rel)} <span class="dim">· {numLabel(rel)}</span></a>
                       <span class="p-meta">
                         {#if rel.state === 'changes_requested'}
                           returnat către <Person name={rel.uploaderName} self={rel.uploaderId === mine} />
@@ -287,7 +287,7 @@
             </div>
           {/each}
           <p class="r-note">
-            Corecturile mici le faci direct în editor — returnezi doar când e nevoie de traducător.
+            Corecturile mici le faci direct în editor. Returnezi doar când e nevoie de traducător.
           </p>
         </section>
 

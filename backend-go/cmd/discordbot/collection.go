@@ -112,7 +112,7 @@ func (b *bot) onCollection(s *discordgo.Session, i *discordgo.InteractionCreate,
 		Description: rarity.StarBar() + "  **" + rarity.Name + "**",
 		Color:       rarity.Colour,
 		Image:       &discordgo.MessageEmbedImage{URL: c.ImageURL},
-		Fields: []*discordgo.MessageEmbedField{{Name: "Serie", Value: series}},
+		Fields:      []*discordgo.MessageEmbedField{{Name: "Serie", Value: series}},
 		Footer: &discordgo.MessageEmbedFooter{
 			Text: fmt.Sprintf("%d din %d%s", offset+1, total, filterLabel(filter)),
 		},
@@ -149,7 +149,7 @@ func (b *bot) onCollection(s *discordgo.Session, i *discordgo.InteractionCreate,
 			}},
 			discordgo.ActionsRow{Components: []discordgo.MessageComponent{
 				discordgo.SelectMenu{
-					CustomID: fmt.Sprintf("%sf:%s:%d", colPrefix, du.ID, targetID),
+					CustomID:    fmt.Sprintf("%sf:%s:%d", colPrefix, du.ID, targetID),
 					Placeholder: "Filtrează după raritate", Options: opts,
 				},
 			}},

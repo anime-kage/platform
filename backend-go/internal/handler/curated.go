@@ -36,7 +36,7 @@ var curatedSlots = []curatedSlot{
 	{
 		Key:   "landing_collage",
 		Label: "Colaj pagina de start",
-		Hint:  "Cele trei coperți din colajul paginii publice. Doar imagini — nu duc nicăieri.",
+		Hint:  "Cele trei coperți din colajul paginii publice. Doar imagini, nu duc nicăieri.",
 		Max:   3,
 		Media: "", // decorative art, so either kind works
 	},

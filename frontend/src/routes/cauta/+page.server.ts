@@ -1,4 +1,3 @@
-import { redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
 import { searchAnime, searchManga } from '$lib/server/api';
 
@@ -13,7 +12,8 @@ import { searchAnime, searchManga } from '$lib/server/api';
  */
 export const load: PageServerLoad = async ({ url, fetch }) => {
   const q = (url.searchParams.get('q') ?? '').trim();
-  if (!q) throw redirect(302, '/anime');
+  // no query: the search screen itself (the phone's Caută tab lands here)
+  if (!q) return { q, anime: [], manga: [] };
 
   const [anime, manga] = await Promise.all([
     searchAnime(fetch, q, { limit: 50 }).catch(() => ({ data: [], pagination: undefined })),

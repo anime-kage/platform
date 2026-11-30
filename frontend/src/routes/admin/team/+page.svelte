@@ -183,12 +183,12 @@
             </div>
           {/each}
           {#if members.length === 0}
-            <div class="mrow"><span class="muted">Nimeni în echipă încă — dă roluri din Moderare.</span></div>
+            <div class="mrow"><span class="muted">Nimeni în echipă încă. Dă roluri din Moderare.</span></div>
           {/if}
         </div>
         <p class="foot-note">
           Rolul se schimbă direct din listă și se aplică imediat. Promovarea unui utilizator
-          obișnuit se face din Moderare — caută-l după nume.
+          obișnuit se face din Moderare: caută-l după nume.
         </p>
         <p class="foot-note">
           <strong>În lucru</strong> arată episoadele neterminate și limita fiecăruia. Spațiul de

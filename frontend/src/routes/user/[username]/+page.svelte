@@ -157,7 +157,13 @@
           Membru
           {#if p.role && p.role !== 'user'}<span class="role">{p.role}</span>{/if}
         </p>
-        <h1>{p.name}</h1>
+        <h1>
+          {p.name}
+          {#if p.companion}
+            <img class="h-poke" src={`/companions/${p.companion.id}.webp`} alt={p.companion.name}
+                 title={`Pokémonul lui ${p.name}: ${p.companion.name}`} />
+          {/if}
+        </h1>
         <p class="net">
           <a class="ni" href={`/user/${data.handle}/urmaritori`}><strong>{followers}</strong> urmăritori</a>
           <a class="ni" href={`/user/${data.handle}/urmariti`}><strong>{followingCount}</strong> urmărește</a>
@@ -697,4 +703,6 @@
   .track-t { font-weight: var(--fw-semibold); }
   .track-m { font-size: var(--fs-caption); color: var(--text-muted); }
   .track-go { color: var(--accent); }
+  /* the member's Pokémon, beside the name: small, like a badge */
+  .h-poke { display: inline-block; width: 1.1em; height: 1.1em; object-fit: contain; vertical-align: -0.12em; margin-left: 0.2em; }
 </style>

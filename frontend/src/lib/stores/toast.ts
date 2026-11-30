@@ -2,19 +2,31 @@ import { writable } from 'svelte/store';
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
+/** A button inside the toast: a link, so it works before any script runs. */
+export interface ToastAction {
+  label: string;
+  href: string;
+}
+
 export interface Toast {
   id: string;
   type: ToastType;
   message: string;
   duration?: number;
+  action?: ToastAction;
 }
 
 function createToastStore() {
   const { subscribe, update } = writable<Toast[]>([]);
 
-  function addToast(type: ToastType, message: string, duration = 4000) {
+  // When a session expires, every request in flight fails with it, and each
+  // page's own "Nu am putut încărca…" lands on top of the one message that
+  // explains it. Errors are held back for a moment after an expiry.
+  let quietUntil = 0;
+
+  function addToast(type: ToastType, message: string, duration = 4000, action?: ToastAction) {
     const id = Math.random().toString(36).substring(2, 9);
-    const toast: Toast = { id, type, message, duration };
+    const toast: Toast = { id, type, message, duration, action };
 
     update(toasts => [...toasts, toast]);
 
@@ -50,9 +62,16 @@ function createToastStore() {
      * happen and are the opposite of noise.
      */
     success: (_message: string, _duration?: number) => '',
-    error: (message: string, duration?: number) => addToast('error', message, duration),
-    info: (message: string, duration?: number) => addToast('info', message, duration),
-    warning: (message: string, duration?: number) => addToast('warning', message, duration),
+    error: (message: string, duration?: number, action?: ToastAction) =>
+      Date.now() < quietUntil ? '' : addToast('error', message, duration, action),
+    /** Drop error toasts for `ms`: the failures that follow are already explained. */
+    quietErrors: (ms: number) => {
+      quietUntil = Date.now() + ms;
+    },
+    info: (message: string, duration?: number, action?: ToastAction) =>
+      addToast('info', message, duration, action),
+    warning: (message: string, duration?: number, action?: ToastAction) =>
+      addToast('warning', message, duration, action),
     remove: removeToast,
     clear: () => update(() => [])
   };

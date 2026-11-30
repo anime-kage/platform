@@ -1,7 +1,9 @@
 package games
 
 import (
+	"math/rand"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -87,11 +89,22 @@ func GuessMatches(guess, name string) bool {
 // rather than three of them appearing while everyone is asleep.
 const (
 	DropTick       = 10 * time.Minute
-	DropsPerDay    = 7
 	DropRepeatDays = 30 // do not re-drop a character seen this recently
 	GuessRest      = 8 * time.Second
 	dropStartUTC   = 7
 	dropEndUTC     = 21
+
+	// One card a day is promised; the rest of the day is a gamble. Zero extras
+	// is a legitimate day, which is what keeps the promised one worth waiting
+	// for rather than being the first of a predictable seven.
+	DropMaxExtra = 5
+
+	// No two cards inside this gap. The old pacing had no spacing rule at all
+	// -- it only asked whether the day was far enough along for another card --
+	// so claiming one late in the day instantly unlocked every threshold that
+	// had already passed, and the backlog fired one per tick. On 13 Sep that
+	// was 4 cards between 15:09 and 15:41.
+	DropMinGap = 40 * time.Minute
 )
 
 // WithinDropHours keeps drops inside the part of the day people are awake.
@@ -100,14 +113,62 @@ func WithinDropHours(t time.Time) bool {
 	return h >= dropStartUTC && h < dropEndUTC
 }
 
-// DropDue spreads the day's quota across the window instead of firing them all
-// at once: by the time n have gone out, the day must be at least n/quota of the
-// way through the active window.
+// DropSchedule is the times of day a card should appear, for one calendar day.
+//
+// Random, but derived from the date rather than the clock, and that matters
+// more than it looks: the bot re-reads the schedule on every tick and after
+// every restart, so a freshly rolled schedule could move a time the day had
+// already passed and fire a card twice, or move it into the future and skip
+// one. Seeding from the date makes the day's times fixed the moment the day
+// begins, whatever the bot does afterwards.
+//
+// Shape: one guaranteed card at a random hour, then 0 to DropMaxExtra more at
+// random times after it. The guaranteed one is held back from the end of the
+// window so the tick cannot miss it, and extras that fall inside DropMinGap of
+// the previous card are discarded rather than pushed later -- pushing would
+// bunch them against the end of the day, which is the bunching this replaces.
+func DropSchedule(day time.Time) []time.Time {
+	d := day.UTC()
+	rnd := rand.New(rand.NewSource(int64(d.Year())*1000 + int64(d.YearDay())))
+
+	start := time.Date(d.Year(), d.Month(), d.Day(), dropStartUTC, 0, 0, 0, time.UTC)
+	windowMin := (dropEndUTC - dropStartUTC) * 60
+	gapMin := int(DropMinGap.Minutes())
+
+	// The promised card. Kept out of the last gap-worth of the window so there
+	// is always a tick left to deliver it.
+	first := rnd.Intn(windowMin - gapMin)
+	out := []time.Time{start.Add(time.Duration(first) * time.Minute)}
+
+	// Extras live after it: the first card is the promise, the rest follow.
+	room := windowMin - (first + gapMin)
+	if room <= 0 {
+		return out
+	}
+	extras := make([]int, 0, DropMaxExtra)
+	for n := rnd.Intn(DropMaxExtra + 1); n > 0; n-- {
+		extras = append(extras, first+gapMin+rnd.Intn(room))
+	}
+	sort.Ints(extras)
+	last := first
+	for _, m := range extras {
+		if m-last < gapMin {
+			continue
+		}
+		out = append(out, start.Add(time.Duration(m)*time.Minute))
+		last = m
+	}
+	return out
+}
+
+// DropDue reports whether the nth card of the day (n = how many have gone out
+// already) is due. False once the day's schedule is exhausted.
 func DropDue(t time.Time, doneToday int) bool {
-	h := float64(t.UTC().Hour()) + float64(t.UTC().Minute())/60
-	span := float64(dropEndUTC - dropStartUTC)
-	progress := (h - float64(dropStartUTC)) / span
-	return progress >= float64(doneToday)/float64(DropsPerDay)
+	sched := DropSchedule(t)
+	if doneToday < 0 || doneToday >= len(sched) {
+		return false
+	}
+	return !t.UTC().Before(sched[doneToday])
 }
 
 // editDistance is Levenshtein, two rows rather than a full matrix: the strings

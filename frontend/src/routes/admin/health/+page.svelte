@@ -127,7 +127,7 @@
           <li>
             <a class="row" href={`/anime/${d.animeId}/episode/${d.episodeNumber}`}>
               <span class="row-main">
-                <span class="row-t">{d.animeTitle} <span class="dim">— ep. {d.episodeNumber}</span></span>
+                <span class="row-t">{d.animeTitle} <span class="dim">· ep. {d.episodeNumber}</span></span>
                 <span class="row-m">{d.provider ?? d.kind} · verificat {fmtChecked(d.lastCheckedAt)}</span>
               </span>
               <span class="pill dead">moartă</span>
@@ -150,7 +150,7 @@
             <li>
               <a class="row" href={`/anime/${e.animeId}/episode/${e.episodeNumber}`}>
                 <span class="row-main">
-                  <span class="row-t">{e.animeTitle} <span class="dim">— ep. {e.episodeNumber}</span></span>
+                  <span class="row-t">{e.animeTitle} <span class="dim">· ep. {e.episodeNumber}</span></span>
                 </span>
               </a>
             </li>

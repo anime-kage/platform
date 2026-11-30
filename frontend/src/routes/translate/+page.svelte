@@ -219,7 +219,7 @@
       malResults = [];
       toast.success(
         r.created === false
-          ? `„${r.data.title}” era deja în catalog — am selectat-o.`
+          ? `„${r.data.title}” era deja în catalog, am selectat-o.`
           : `Adăugat în catalog: ${r.data.title}`
       );
     } catch (err) {
@@ -316,8 +316,8 @@
         direct
           ? 'Trimis direct la verificare.'
           : res.autoSub
-            ? 'Subtitrare extrasă din video — spor la tradus!'
-            : 'Ciornă creată — spor la tradus!'
+            ? 'Subtitrare extrasă din video. Spor la tradus!'
+            : 'Ciornă creată. Spor la tradus!'
       );
       if (direct) {
         showForm = false;
@@ -347,7 +347,7 @@
   }
 
   async function remove(rel: Release) {
-    if (!confirm(`Ștergi release-ul pentru „${seriesName(rel)}” — ${numLabel(rel)}?`)) return;
+    if (!confirm(`Ștergi release-ul pentru „${seriesName(rel)}”, ${numLabel(rel)}?`)) return;
     try {
       await api.deleteRelease(rel.id);
       releases = releases.filter((r) => r.id !== rel.id);
@@ -361,15 +361,16 @@
 
   const steps = [
     'Încarci episodul cu subtitrarea EN și creezi release-ul.',
-    'Traduci replicile în editor — totul se salvează singur.',
+    'Traduci replicile în editor, totul se salvează singur.',
     'Trimiți la verificare când ai tradus tot.',
     'Verificatorul aprobă sau îți returnează release-ul cu note.'
   ];
   const rules = [
-    'Diacritice obligatorii — ă î ș ț â',
+    'Diacritice obligatorii: ă î ș ț â',
     'Maxim 42 de caractere pe rând',
     'Onorificele se păstrează (-san, -sama)',
-    'Numele proprii rămân netraduse'
+    'Numele proprii rămân netraduse',
+    'Folosește cuvintele pe care le spune lumea în mod obișnuit, nu unele rare sau de dicționar, chiar dacă ar fi mai exacte (trabulină, nu coccis)'
   ];
 </script>
 
@@ -424,7 +425,7 @@
           <div class="slots" class:full={!quota.canUpload}>
             <span class="s-count">{quota.used} / {quota.limit}</span>
             <span class="s-text">
-              {quota.canUpload ? 'episoade neterminate' : 'limită atinsă — publică unul înainte de a urca altul'}
+              {quota.canUpload ? 'episoade neterminate' : 'limită atinsă, publică unul înainte de a urca altul'}
             </span>
           </div>
         {/if}
@@ -499,7 +500,7 @@
           <div class="field vfield">
             <label for="f-verif">Verificator</label>
             <select id="f-verif" class="vselect" bind:value={verifierId}>
-              <option value="">— oricine e liber —</option>
+              <option value="">oricine e liber</option>
               {#each verifiers as v (v.id)}
                 <option value={v.id}>{v.username}{v.role !== 'verifier' ? ` · ${roleRo(v.role)}` : ''}</option>
               {/each}
@@ -617,9 +618,9 @@
             <!-- The bar has hit 100% but the request is not done: the server is
                  assembling the file and probing it for an embedded soft-sub,
                  which on a large episode takes a moment. Say so. -->
-            <p class="u-stage">Se finalizează — se caută o subtitrare încorporată…</p>
+            <p class="u-stage">Se finalizează, se caută o subtitrare încorporată…</p>
           {:else if uploadStage === 'video'}
-            <p class="u-stage">Se trimite videoul în bucăți — poți relua dacă se întrerupe.</p>
+            <p class="u-stage">Se trimite videoul în bucăți. Poți relua dacă se întrerupe.</p>
           {/if}
         {/if}
 
@@ -665,7 +666,7 @@
               <a class="hero" href="/translate/{hero.id}">
                 <span class="poster lg" style={poster(hero)}></span>
                 <span class="hero-main">
-                  <span class="h-title">{seriesName(hero)} <span class="dim">— {numLabel(hero)}</span></span>
+                  <span class="h-title">{seriesName(hero)} <span class="dim">· {numLabel(hero)}</span></span>
                   <span class="h-meta">modificat {reltime(hero.updatedAt)} · salvare automată</span>
                   <span class="h-bar"><span class="h-fill" style="width:{Math.max(2, pct(hero))}%"></span></span>
                   <span class="h-prog"><strong>{hero.doneEvents} / {hero.totalEvents} replici</strong>
@@ -683,7 +684,7 @@
                 <article class="returned">
                   <div class="r-top">
                     <span class="pill warn">returnat</span>
-                    <span class="r-title">{seriesName(rel)} <span class="dim">— {numLabel(rel)}</span></span>
+                    <span class="r-title">{seriesName(rel)} <span class="dim">· {numLabel(rel)}</span></span>
                     <span class="r-meta">
                       {#if rel.reviewerName}
                         verificat de <Person name={rel.reviewerName} /> ·
@@ -710,7 +711,7 @@
                   <div class="lrow">
                     <span class="poster sm" style={poster(rel)}></span>
                     <span class="l-main">
-                      <span class="l-title">{seriesName(rel)} <span class="dim">— {numLabel(rel)}</span></span>
+                      <span class="l-title">{seriesName(rel)} <span class="dim">· {numLabel(rel)}</span></span>
                       <span class="l-meta">început {reltime(rel.createdAt)} · modificat {reltime(rel.updatedAt)}</span>
                     </span>
                     <span class="l-prog">
@@ -733,7 +734,7 @@
                   <div class="lrow">
                     <span class="poster sm faded" style={poster(rel)}></span>
                     <span class="l-main">
-                      <span class="l-title">{seriesName(rel)} <span class="dim">— {numLabel(rel)}</span></span>
+                      <span class="l-title">{seriesName(rel)} <span class="dim">· {numLabel(rel)}</span></span>
                       <span class="l-meta">trimis {reltime(rel.updatedAt)}</span>
                     </span>
                     <span class="pill warn dotted"><span class="dot"></span>în verificare</span>
@@ -762,7 +763,7 @@
                 {#each done.slice(0, 6) as rel (rel.id)}
                   <div class="prow">
                     <span class="pill ok">{rel.state === 'published' ? 'publicat' : 'aprobat'}</span>
-                    <span class="p-title">{seriesName(rel)} <span class="dim">— {numLabel(rel)}</span></span>
+                    <span class="p-title">{seriesName(rel)} <span class="dim">· {numLabel(rel)}</span></span>
                     <span class="p-meta">
                       {#if rel.reviewerName}
                         aprobat de <Person name={rel.reviewerName} /> ·

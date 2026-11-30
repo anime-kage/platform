@@ -4,8 +4,8 @@ package handler
 // sanctions. Queue actions are moderator+; role changes are admin-only.
 
 import (
-	"strings"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -89,7 +89,7 @@ func (h *Handler) banUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if target.Role == "admin" || target.Role == "moderator" {
-		httpx.Error(w, http.StatusBadRequest, "Admins and moderators cannot be banned — demote first")
+		httpx.Error(w, http.StatusBadRequest, "Admins and moderators cannot be banned; demote first")
 		return
 	}
 	if id == middleware.UserFrom(r).UserID {

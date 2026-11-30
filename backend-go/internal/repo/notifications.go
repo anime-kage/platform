@@ -66,3 +66,19 @@ func (r *Repo) MarkNotificationRead(ctx context.Context, userID, id int) error {
 		id, userID)
 	return err
 }
+
+// DeleteNotification removes one row from a member's inbox. Scoped to userID
+// like MarkNotificationRead: nobody deletes someone else's.
+func (r *Repo) DeleteNotification(ctx context.Context, userID, id int) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM notifications WHERE id = $1 AND user_id = $2`, id, userID)
+	return err
+}
+
+// DeleteNotifications empties a member's inbox, or only what they have
+// already read when onlyRead. Answers how many went.
+func (r *Repo) DeleteNotifications(ctx context.Context, userID int, onlyRead bool) (int64, error) {
+	tag, err := r.pool.Exec(ctx, `
+		DELETE FROM notifications WHERE user_id = $1 AND ($2 = false OR read_at IS NOT NULL)`,
+		userID, onlyRead)
+	return tag.RowsAffected(), err
+}

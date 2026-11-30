@@ -2,12 +2,14 @@
   import { invalidateAll } from '$app/navigation';
   import { mediaUrl } from '$lib/media';
   import CommentSection from '$lib/components/CommentSection.svelte';
+  import CreditsEditor from '$lib/components/CreditsEditor.svelte';
   import VideoPlayer from '$lib/components/player/VideoPlayer.svelte';
   import { api } from '$lib/api';
   import { authStore as auth } from '$lib/stores/auth';
   import { toast } from '$lib/stores/toast';
   import { displayName, displaySynopsis, studioOf, titleRef } from '$lib/types';
-  import { sourceName } from '$lib/providers';
+  import { downloadUrl, sourceName } from '$lib/providers';
+  import { trackTimeInView } from '$lib/viewTime';
   import { nameHue } from '$lib/avatar';
   import type {
     ResolvedStream,
@@ -78,6 +80,15 @@
   let useStream = $state(true);
   let skip = $state<EpisodeSkipMarks>({ intro: null, outro: null });
   let credits = $state<ReleaseCredits | null>(null);
+  function reloadCredits() {
+    const epId = ep.id;
+    api
+      .getEpisodeCredits(a.id, ep.episodeNumber)
+      .then((r) => {
+        if (ep.id === epId) credits = r.data;
+      })
+      .catch(() => {});
+  }
   let resumeAt = $state(0);
   $effect(() => {
     // reset the selected source when the episode changes, then probe for a
@@ -94,12 +105,7 @@
     credits = null;
     resumeAt = 0;
     lastSavedAt = 0;
-    api
-      .getEpisodeCredits(a.id, ep.episodeNumber)
-      .then((r) => {
-        if (ep.id === epId) credits = r.data;
-      })
-      .catch(() => {});
+    reloadCredits();
     api
       .getEpisodeStream(epId)
       .then((r) => {
@@ -128,6 +134,15 @@
     }
   });
 
+  // Time with the page open and in view, for Wrapped (lib/viewTime.ts).
+  $effect(() => {
+    const epId = ep.id;
+    if (!$auth.isAuthenticated) return;
+    return trackTimeInView((s, keepalive) => {
+      api.addEpisodeViewTime(epId, s, keepalive).catch(() => {});
+    });
+  });
+
   // Progress saves, throttled to ~10s of playback; the server flips the
   // watchlist to watched past 90%.
   let lastSavedAt = 0;
@@ -153,6 +168,41 @@
    *  `useStream` alone is not enough: it stays true on an embed-only episode,
    *  where `stream` is null and an iframe is showing regardless. */
   const embedPlaying = $derived(!(stream && useStream));
+
+  /** Every source whose host has a download page, for the "Descarcă" menu.
+   *  A host that appears twice is numbered ("Streamtape 2") so the member can
+   *  try the next copy when one has been taken down. Mp4Upload goes first:
+   *  its page hands over the file with the least wading through ads. */
+  const DL_ORDER = ['mp4upload.com', 'streamtape.com', 'mega.nz'];
+  const dlRank = (url: string) => DL_ORDER.findIndex((h) => url.startsWith(`https://www.${h}/`) || url.startsWith(`https://${h}/`));
+  const downloads = $derived.by(() => {
+    const seen = new Map<string, number>();
+    const out: { id: number; url: string; name: string; playing: boolean }[] = [];
+    const ranked = [...embeds.entries()]
+      .map(([i, s]) => ({ i, s, url: downloadUrl(s.hostingUrl) }))
+      .filter((x) => x.url)
+      .sort((a, b) => dlRank(a.url!) - dlRank(b.url!) || a.i - b.i);
+    for (const { i, s } of ranked) {
+      const url = downloadUrl(s.hostingUrl);
+      if (!url) continue;
+      const base = sourceName(s, i);
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      out.push({
+        id: s.id,
+        url,
+        name: n > 1 ? `${base} ${n}` : base,
+        playing: embedPlaying && i === sourceIdx
+      });
+    }
+    return out;
+  });
+  let dlOpen = $state(false);
+  let dlBox = $state<HTMLElement | null>(null);
+  $effect(() => {
+    ep.id; // a new episode closes the menu
+    dlOpen = false;
+  });
 
   /** How many hosts the row shows before collapsing the rest behind "+N". */
   const SRC_COLLAPSED = 4;
@@ -319,7 +369,7 @@
           <VideoPlayer
             src={stream.stream.manifestUrl}
             kind={stream.stream.kind}
-            title={`${displayName(a)} — ${epTitle}`}
+            title={`${displayName(a)} · ${epTitle}`}
             poster={mediaUrl(a.imageUrl ?? '')}
             subtitles={stream.stream.subtitles ?? []}
             skipIntro={skip.intro}
@@ -372,7 +422,7 @@
           -->
           <iframe
             src={current.hostingUrl}
-            title={`${displayName(a)} — ${epTitle}`}
+            title={`${displayName(a)} · ${epTitle}`}
             allowfullscreen
             allow="autoplay *; fullscreen *; picture-in-picture *"
             referrerpolicy="no-referrer"
@@ -435,8 +485,46 @@
           {/if}
 
           <!-- Pushed to the far end of the same row with margin-left:auto, so
-               it keeps its place whether the pills are collapsed or expanded,
-               and drops onto its own line only when the row wraps on a phone. -->
+               they keep their place whether the pills are collapsed or expanded,
+               and drop onto their own line only when the row wraps on a phone. -->
+          <span class="srcacts">
+          {#if downloads.length}
+            <span class="dlwrap" bind:this={dlBox}>
+              <button
+                class="dlbtn"
+                aria-haspopup="true"
+                aria-expanded={dlOpen}
+                title="Descarcă episodul"
+                aria-label="Descarcă episodul"
+                onclick={() => (dlOpen = !dlOpen)}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                    d="M12 4v11m0 0l-4-4m4 4l4-4M5 19h14" />
+                </svg>
+                <span class="dlbtn-t">Descarcă</span>
+              </button>
+              {#if dlOpen}
+                <div class="dlmenu" role="menu">
+                  <p class="dlmenu-h">Alege de unde descarci</p>
+                  {#each downloads as d (d.id)}
+                    <a
+                      role="menuitem"
+                      href={d.url}
+                      target="_blank"
+                      rel="noopener noreferrer nofollow"
+                      referrerpolicy="no-referrer"
+                      onclick={() => (dlOpen = false)}
+                    >
+                      {d.name}
+                      {#if d.playing}<span class="dlmenu-now">în player</span>{/if}
+                    </a>
+                  {/each}
+                  <p class="dlmenu-f">Se deschide pagina gazdei. Dacă una nu merge, încearcă alta.</p>
+                </div>
+              {/if}
+            </span>
+          {/if}
           {#if $auth.user}
             <button
               class="reportbtn"
@@ -451,6 +539,7 @@
               <span class="reportbtn-t">Raportează</span>
             </button>
           {/if}
+          </span>
         </div>
       {/if}
 
@@ -535,6 +624,9 @@
               {@render credit(credits.coordinator, 'Publicat de', 'Coordonator')}
             </div>
           {/if}
+          {#if $auth.user?.role === 'admin' && credits?.releaseId}
+            <CreditsEditor releaseId={credits.releaseId} {credits} onSaved={reloadCredits} />
+          {/if}
         </div>
         <!-- At the edge of a season these roll into the neighbouring one
              instead of disappearing — the end of a season is the moment you
@@ -550,7 +642,7 @@
             <a
               class="btn ghost"
               href={`/anime/${titleRef(data.prevSeason.anime)}/episode/${data.prevSeason.episodeNumber}`}
-              title={displayName(data.prevSeason.anime)}>← Sezonul anterior</a
+              title={displayName(data.prevSeason.anime)}>{data.prevSeason.anime.type === 'movie' ? '← Filmul' : '← Sezonul anterior'}</a
             >
           {/if}
           {#if data.next !== null}
@@ -559,7 +651,7 @@
             <a
               class="btn fill"
               href={`/anime/${titleRef(data.nextSeason.anime)}/episode/${data.nextSeason.episodeNumber}`}
-              title={displayName(data.nextSeason.anime)}>Sezonul următor →</a
+              title={displayName(data.nextSeason.anime)}>{data.nextSeason.anime.type === 'movie' ? 'Filmul →' : 'Sezonul următor →'}</a
             >
           {/if}
         </div>
@@ -718,6 +810,14 @@
   </div>
 </div>
 
+<svelte:window
+  onclick={(e) => {
+    if (dlOpen && dlBox && !dlBox.contains(e.target as Node)) dlOpen = false;
+  }}
+  onkeydown={(e) => {
+    if (dlOpen && e.key === 'Escape') dlOpen = false;
+  }}
+/>
 <style>
   .subbar {
     position: sticky; top: 62px; z-index: 20;
@@ -794,8 +894,39 @@
   /* Report control. margin-left:auto parks it at the end of the source row in
      both collapsed and expanded states; when the row wraps on a narrow screen
      it simply lands on the next line, still right-aligned. */
+  .srcacts { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+  .dlwrap { position: relative; display: inline-flex; }
+  .dlmenu {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 30;
+    min-width: 220px; max-width: min(300px, calc(100vw - 32px));
+    display: grid; gap: 2px; padding: 8px;
+    background: var(--surface-raised); border: 1px solid var(--border-default);
+    border-radius: var(--radius-md); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  .dlmenu-h, .dlmenu-f { margin: 0; padding: 4px 8px; font-size: var(--fs-micro); color: var(--text-faint); }
+  .dlmenu-f { padding-top: 6px; border-top: 1px solid var(--border-default); margin-top: 4px; }
+  .dlmenu a {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 8px; border-radius: var(--radius-sm, 6px); min-height: 36px;
+    color: var(--text-primary, inherit); text-decoration: none; font-size: var(--fs-small, 0.875rem);
+  }
+  .dlmenu a:hover, .dlmenu a:focus-visible { background: color-mix(in srgb, var(--accent) 12%, transparent); outline: none; }
+  .dlmenu-now { font-size: var(--fs-micro); color: var(--accent); }
+  .dlbtn {
+    cursor: pointer; background: none;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: var(--fs-micro); color: var(--text-muted); text-decoration: none;
+    border: 1px solid var(--border-default); border-radius: 999px;
+    padding: 5px 10px; white-space: nowrap;
+    transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+  }
+  .dlbtn:hover {
+    color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+  }
+  .dlbtn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+  .dlbtn svg { width: 14px; height: 14px; flex: none; }
   .reportbtn {
-    margin-left: auto;
     display: inline-flex; align-items: center; gap: 6px;
     font-size: var(--fs-micro); color: var(--text-faint);
     background: none; border: 1px solid transparent; border-radius: 999px;
@@ -813,6 +944,8 @@
   @media (max-width: 560px) {
     .reportbtn-t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
     .reportbtn { padding: 0 10px; min-height: var(--tap-min); }
+    .dlbtn-t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .dlbtn { padding: 0 10px; min-height: var(--tap-min); }
   }
 
   /* report dialog */

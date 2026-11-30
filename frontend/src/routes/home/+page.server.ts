@@ -22,7 +22,23 @@ const HOME_TTL = 60_000;
 /** How many cards the collections grid holds (2 × 2). */
 const COLLECTION_SLOTS = 4;
 
-export const load: PageServerLoad = async ({ fetch }) => {
+export const load: PageServerLoad = async ({ fetch, parent }) => {
+  // Wait for the layout's session check before touching anything shared.
+  //
+  // SvelteKit runs layout and page loads concurrently unless the page asks for
+  // its parent. The layout redirects a visitor whose cookie no longer verifies,
+  // but by then this load had already fired every dashboard call below with the
+  // dead token. Each came back 401, and six of them turn an error into an empty
+  // result: activity, forum, news, schedule, curated picks and member lists.
+  // memo() then cached that emptiness SITE-WIDE for HOME_TTL, so one expired
+  // session blanked those sections for every member for the next minute. Its
+  // stale-on-error fallback never fired, because nothing was thrown.
+  //
+  // This showed up as "Activitate în comunitate" vanishing: 11 such page loads
+  // in two days, clustering as more members' sessions expired. Awaiting the
+  // parent means a visitor about to be redirected never reaches the calls.
+  await parent();
+
   const [
     byScore,
     byScoreManga,

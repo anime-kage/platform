@@ -17,7 +17,7 @@ groups:
         annotations:
           runbook: >-
             Check the container: docker ps | grep backend
-            Then its logs: docker logs anime-kage-backend --tail 100
+            Then its logs: docker compose -f /home/alexlv/anime-kage/anime-kage/docker-compose.prod.yml logs backend --tail 100
             A restart loop is usually a failed DB connection or a missing env var.
           summary: 'The backend has not answered a scrape for 2 minutes — the site is likely down.'
         data:
@@ -72,7 +72,7 @@ groups:
         annotations:
           runbook: >-
             Open the Anime-Kage API dashboard, panel Responses by status class, to find the route.
-            Then: docker logs anime-kage-backend --tail 200
+            Then: docker compose -f /home/alexlv/anime-kage/anime-kage/docker-compose.prod.yml logs backend --tail 200
           summary: 'The API is returning server errors. Check the API dashboard for which route.'
         data:
           - refId: A
@@ -133,7 +133,10 @@ groups:
         title: Reboot pending for over 7 days
         condition: C
         for: 10m
-        labels: { severity: warning }
+        # reminder, not warning: this is not broken-now, it is a task for a
+        # convenient hour. The notification policy repeats reminders once a
+        # day instead of every 4h.
+        labels: { severity: reminder }
         annotations:
           runbook: >-
             Check what is waiting: cat /var/run/reboot-required.pkgs

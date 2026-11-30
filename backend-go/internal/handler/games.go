@@ -12,8 +12,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"sort"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +39,11 @@ func tileSeed(puzzleID int64, animeID int) uint64 {
 type groupTile struct {
 	AnimeID int    `json:"animeId"`
 	Title   string `json:"title"`
-	Image   string `json:"image,omitempty"`
+	// The browser picks between these with the same helper the rest of the site
+	// uses, so a board never shows romaji where a page would show English.
+	TitleEnglish  string `json:"titleEnglish,omitempty"`
+	TitleRomanian string `json:"titleRomanian,omitempty"`
+	Image         string `json:"image,omitempty"`
 }
 
 // foundGroup is a group the player has already picked out, or one revealed
@@ -62,34 +66,38 @@ type puzzleView struct {
 	PlayDate string `json:"playDate"`
 	IsToday  bool   `json:"isToday"`
 
-	Solved    bool     `json:"solved"`
-	GaveUp    bool     `json:"gaveUp"`
-	Finished  bool     `json:"finished"`
-	Remaining int      `json:"remaining"`
-	Stage     int      `json:"stage"`
-	AwardedXp int      `json:"awardedXp"`
-	HintReady bool     `json:"hintReady"`
-	HintUsed  bool     `json:"hintUsed"`
+	Solved    bool `json:"solved"`
+	GaveUp    bool `json:"gaveUp"`
+	Finished  bool `json:"finished"`
+	Remaining int  `json:"remaining"`
+	Stage     int  `json:"stage"`
+	AwardedXp int  `json:"awardedXp"`
+	HintReady bool `json:"hintReady"`
+	HintUsed  bool `json:"hintUsed"`
 	// Only sent once bought, and only for the mode that offers it.
 	Hint string `json:"hint,omitempty"`
 	// Theme mode. Audio plays while guessing; the video is the paid final clue
 	// and the reveal — a single frame of it usually names the series outright.
-	Audio     string `json:"audio,omitempty"`
-	Video     string `json:"video,omitempty"`
+	Audio string `json:"audio,omitempty"`
+	Video string `json:"video,omitempty"`
+	// Same song from a second provider; the page switches to it when the
+	// first one fails or hangs.
+	AudioAlt  string `json:"audioAlt,omitempty"`
+	VideoAlt  string `json:"videoAlt,omitempty"`
 	ThemeSlug string `json:"themeSlug,omitempty"`
 	ThemeSong string `json:"themeSong,omitempty"`
 	// Grupe: sixteen tiles in a fixed shuffled order, plus the groups already
 	// found. A group's label and membership only appear once it is found --
 	// before that, the grouping is the answer.
-	Tiles     []groupTile  `json:"tiles,omitempty"`
-	Found     []foundGroup `json:"found,omitempty"`
-	Mistakes  int          `json:"mistakes"`
-	MaxMistakes int        `json:"maxMistakes,omitempty"`
+	Tiles       []groupTile  `json:"tiles,omitempty"`
+	Found       []foundGroup `json:"found,omitempty"`
+	Mistakes    int          `json:"mistakes"`
+	MaxMistakes int          `json:"maxMistakes,omitempty"`
 	// Character round: five portraits, no names until it is scored.
-	Chars   []charSlot `json:"chars,omitempty"`
-	Scored  bool       `json:"scored"`
-	CharXp  int        `json:"charXp,omitempty"`
-	CharGold int       `json:"charGold,omitempty"`
+	Chars    []charSlot `json:"chars,omitempty"`
+	Scored   bool       `json:"scored"`
+	CharXp   int        `json:"charXp,omitempty"`
+	CharGold int        `json:"charGold,omitempty"`
 
 	// Clues, revealed one per wrong guess. Never contains the title.
 	Clues []clue `json:"clues"`
@@ -106,10 +114,10 @@ type puzzleView struct {
 
 // charSlot is one portrait. name/series are empty until the round is scored.
 type charSlot struct {
-	ID      int    `json:"id"`
-	Image   string `json:"image"`
-	Name    string `json:"name,omitempty"`
-	Series  string `json:"series,omitempty"`
+	ID     int    `json:"id"`
+	Image  string `json:"image"`
+	Name   string `json:"name,omitempty"`
+	Series string `json:"series,omitempty"`
 	// what the player submitted, echoed back after scoring
 	GaveName   bool `json:"gaveName"`
 	GaveSeries bool `json:"gaveSeries"`
@@ -295,6 +303,8 @@ func (h *Handler) fillGroupTiles(ctx context.Context, views []puzzleView) {
 		for j, t := range views[i].Tiles {
 			if got, ok := byID[t.AnimeID]; ok {
 				views[i].Tiles[j].Title = got.Title
+				views[i].Tiles[j].TitleEnglish = str(got.TitleEng)
+				views[i].Tiles[j].TitleRomanian = str(got.TitleRo)
 				views[i].Tiles[j].Image = str(got.Image)
 			}
 		}
@@ -365,9 +375,19 @@ func toView(p *repo.PuzzleRow, today time.Time) puzzleView {
 			v.Found = append(v.Found, foundGroup{Label: sets[i].Label, AnimeIDs: sets[i].AnimeIDs,
 				Kind: sets[i].Kind, Value: sets[i].Value, Solved: true})
 		}
+		// A groups round ends on four mistakes, not on a guess count, so the
+		// generic MaxGuesses test above cannot see a loss: four mistakes with
+		// no group found is only four submissions, under the limit of six. The
+		// reveal below already used the right test, but Finished was left
+		// false, so the week strip drew "·" for a lost day instead of "✕"
+		// while a solved day marked correctly.
+		if games.GroupRoundOver(len(hits), miss) {
+			finished = true
+			v.Finished = true
+		}
 		// When the round is over the rest is revealed, because a board you can
 		// no longer play but cannot see the answer to teaches nothing.
-		if finished || games.GroupRoundOver(len(hits), miss) {
+		if finished {
 			seen := map[int]bool{}
 			for _, i := range hits {
 				seen[i] = true
@@ -379,11 +399,13 @@ func toView(p *repo.PuzzleRow, today time.Time) puzzleView {
 			}
 		}
 	case games.ModeTheme:
-		v.Audio = str(p.ThemeAudio)
+		audio, audioAlt, video, videoAlt := themeSources(
+			str(p.ThemeAudio), str(p.ThemeAudioAlt), str(p.ThemeVideo), str(p.ThemeVideoAlt))
+		v.Audio, v.AudioAlt = audio, audioAlt
 		v.ThemeSlug = str(p.ThemeSlug)
-		v.HintReady = games.HintAvailable(len(guesses), finished, v.HintUsed) && p.ThemeVideo != nil
+		v.HintReady = games.HintAvailable(len(guesses), finished, v.HintUsed) && hasThemeVideo(p)
 		if v.HintUsed || finished {
-			v.Video = str(p.ThemeVideo)
+			v.Video, v.VideoAlt = video, videoAlt
 		}
 		if finished {
 			v.ThemeSong = str(p.ThemeSong)
@@ -499,26 +521,26 @@ func (h *Handler) gamesBoard(w http.ResponseWriter, r *http.Request) {
 		codes = append(codes, b.Code)
 	}
 	pv := profileView{
-		Username: u.Username,
-		Level:    level,
-		Xp:       activeXP,
-		XpInto:   into,
-		XpSpan:   span,
-		Gold:     prof.Gold,
-		Faction:  str(prof.Faction),
-		Rank:     games.RankFor(str(prof.Faction), level),
-		Badges:   codes,
-		Progress: progress,
+		Username:  u.Username,
+		Level:     level,
+		Xp:        activeXP,
+		XpInto:    into,
+		XpSpan:    span,
+		Gold:      prof.Gold,
+		Faction:   str(prof.Faction),
+		Rank:      games.RankFor(str(prof.Faction), level),
+		Badges:    codes,
+		Progress:  progress,
 		PendingXp: prof.PendingXp,
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"data": map[string]any{
-		"profile":  pv,
-		"puzzles":  views,
-		"factions": games.Factions,
+		"profile":        pv,
+		"puzzles":        views,
+		"factions":       games.Factions,
 		"badgeCatalogue": games.BadgeCatalogue,
 		"columns":        games.Columns,
 		"chest":          chest,
-		"maxGuesses": games.MaxGuesses,
+		"maxGuesses":     games.MaxGuesses,
 	}})
 }
 
@@ -632,7 +654,7 @@ func (h *Handler) gamesGuess(w http.ResponseWriter, r *http.Request) {
 	h.fillGrid(ctx, fresh, &view)
 	h.fillChars(ctx, fresh, &view)
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"data": view,
+		"data":  view,
 		"award": map[string]int{"xp": xp, "gold": gold},
 	})
 }
@@ -705,7 +727,6 @@ func (h *Handler) gamesSetFaction(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-
 // gamesHint buys the synopsis clue. Deliberately its own endpoint rather than a
 // flag on a guess: taking the hint is a decision with a price, and it should be
 // possible to take it and then think, instead of being forced to guess in the
@@ -744,7 +765,7 @@ func (h *Handler) gamesHint(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusNotFound, "Seria asta nu are descriere.")
 		return
 	}
-	if p.Mode == games.ModeTheme && (p.ThemeVideo == nil || *p.ThemeVideo == "") {
+	if p.Mode == games.ModeTheme && !hasThemeVideo(p) {
 		httpx.Error(w, http.StatusNotFound, "Nu există video pentru acest cântec.")
 		return
 	}
@@ -762,6 +783,11 @@ func (h *Handler) gamesHint(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"data": hv})
 }
 
+// hasThemeVideo reports whether either provider has a video for the song, which
+// is what the paid hint shows.
+func hasThemeVideo(p *repo.PuzzleRow) bool {
+	return (p.ThemeVideo != nil && *p.ThemeVideo != "") || (p.ThemeVideoAlt != nil && *p.ThemeVideoAlt != "")
+}
 
 // fillGrid replays a player's guesses into the comparison table. Best-effort by
 // design: a grid that fails to build should cost the player their table, never
@@ -795,7 +821,6 @@ func (h *Handler) fillGrid(ctx context.Context, p *repo.PuzzleRow, v *puzzleView
 	v.Summary = games.Summarise(rows)
 }
 
-
 // gamesClaimChest opens today's chest.
 func (h *Handler) gamesClaimChest(w http.ResponseWriter, r *http.Request) {
 	u := middleware.UserFrom(r)
@@ -823,7 +848,6 @@ func (h *Handler) gamesClaimChest(w http.ResponseWriter, r *http.Request) {
 		"data": map[string]any{"gold": gold, "streak": streak},
 	})
 }
-
 
 // sameSeries decides whether a guessed series counts for a character.
 //
@@ -1092,7 +1116,7 @@ func (h *Handler) gamesSubmitChars(w http.ResponseWriter, r *http.Request) {
 	xp, gold := games.ScoreCharRound(nameHits, showHits)
 	// The day multiplier applies here too, so catching up is worth less than
 	// showing up — same rule as every other mode.
-	if !p.PlayDate.Equal(today.Truncate(24*time.Hour)) {
+	if !p.PlayDate.Equal(today.Truncate(24 * time.Hour)) {
 		if base, _ := games.Award(p.PlayDate, today); base < games.BaseXP {
 			xp, gold = xp/2, gold/2
 		}
@@ -1165,4 +1189,39 @@ func (h *Handler) gamesLeaderboard(w http.ResponseWriter, r *http.Request) {
 		out = append(out, lr)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+// ── Mai mult sau mai puțin ──────────────────────────────────────────────────
+
+// GET /api/games/hilo — the pair currently on screen, plus the run's state.
+func (h *Handler) gamesHilo(w http.ResponseWriter, r *http.Request) {
+	u := middleware.UserFrom(r)
+	st, err := h.repo.HiloRound(r.Context(), u.UserID)
+	if err != nil {
+		httpx.Internal(w, "hilo round", err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"data": st})
+}
+
+// POST /api/games/hilo/guess — answer the pair on screen.
+//
+// The body carries only a direction. Which two series are being compared is
+// whatever the server last dealt, so a client cannot answer a pair it was never
+// shown, and it never receives the right-hand score to begin with.
+func (h *Handler) gamesHiloGuess(w http.ResponseWriter, r *http.Request) {
+	u := middleware.UserFrom(r)
+	var body struct {
+		Higher bool `json:"higher"`
+	}
+	if err := httpx.Decode(r, &body); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "Cerere invalidă")
+		return
+	}
+	res, err := h.repo.HiloAnswer(r.Context(), u.UserID, body.Higher)
+	if err != nil {
+		notFoundOr(w, err, "Nu ai o rundă în desfășurare.", "hilo answer")
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"data": res})
 }

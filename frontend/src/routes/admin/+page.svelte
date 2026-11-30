@@ -68,7 +68,7 @@
         rel: r,
         pill: `blocat ${waitedFor(r.updatedAt)}`,
         bad: age(r) > 7 * day,
-        why: `așteaptă în coada de verificare de ${waitedFor(r.updatedAt)} — niciun verificator nu l-a preluat`,
+        why: `așteaptă în coada de verificare de ${waitedFor(r.updatedAt)}, niciun verificator nu l-a preluat`,
         href: `/verify/${r.id}`
       })),
     ...[...drafting, ...fixing]
@@ -77,7 +77,7 @@
         rel: r,
         pill: 'ciornă veche',
         bad: false,
-        why: `la ${pct(r)}% de ${waitedFor(r.updatedAt)} — ${r.uploaderName ?? '—'} nu a mai lucrat la ea`,
+        why: `la ${pct(r)}% de ${waitedFor(r.updatedAt)}, ${r.uploaderName ?? '—'} nu a mai lucrat la ea`,
         href: `/verify/${r.id}`
       }))
   ]);
@@ -106,7 +106,7 @@
     const what = `${seriesName(r)} · ${shortNum(r)}`;
     switch (r.state) {
       case 'draft':
-        return `lucrează la ${what} — ${pct(r)}%`;
+        return `lucrează la ${what}, ${pct(r)}%`;
       case 'in_review':
         return `a trimis ${what} la verificare`;
       case 'changes_requested':
@@ -146,14 +146,14 @@
     <section class="sect">
       <h2 class="s-label">Necesită atenție <span class="s-count">· {stuck.length}</span></h2>
       {#if stuck.length === 0}
-        <div class="calm">Nimic blocat — pipeline-ul curge.</div>
+        <div class="calm">Nimic blocat, pipeline-ul curge.</div>
       {:else}
         <div class="listcard">
           {#each stuck as s (s.rel.id)}
             <div class="lrow">
               <span class="pill" class:bad={s.bad} class:warn={!s.bad}>{s.pill}</span>
               <span class="l-main">
-                <span class="l-title">{seriesName(s.rel)} <span class="dim">— {numLabel(s.rel)}</span></span>
+                <span class="l-title">{seriesName(s.rel)} <span class="dim">· {numLabel(s.rel)}</span></span>
                 <span class="l-meta">{s.why}</span>
               </span>
               <a class="btn ghost sm" href={s.href}>Deschide →</a>

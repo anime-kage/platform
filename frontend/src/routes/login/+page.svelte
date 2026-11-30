@@ -9,7 +9,12 @@
   let busy = $state(false);
   let err = $state<string | null>(null);
 
-  const redirectTo = $derived(page.url.searchParams.get('redirect') ?? '/home');
+  // Only a path on this site. The value arrives in the URL, so another origin
+  // or a protocol-relative //host (or its /\host spelling) falls back to home.
+  const redirectTo = $derived.by(() => {
+    const r = page.url.searchParams.get('redirect');
+    return r && r.startsWith('/') && !r.startsWith('//') && !r.startsWith('/\\') ? r : '/home';
+  });
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();

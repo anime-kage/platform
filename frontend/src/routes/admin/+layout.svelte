@@ -56,6 +56,7 @@
     : path.startsWith('/admin/moderation') ? 'moderation'
     : path.startsWith('/admin/team') ? 'team'
     : path.startsWith('/admin/subtitles') ? 'subtitles'
+    : path.startsWith('/admin/automatizare') ? 'auto'
     : path === '/admin' ? 'pipeline'
     : 'catalog'
   );
@@ -82,7 +83,7 @@
         <p class="pg-kicker">Echipă · {roleLabel}</p>
         <h1>Administrare</h1>
         <p class="sub">
-          Catalogul, echipa și sănătatea pipeline-ului de traduceri — tot ce ține site-ul în
+          Catalogul, echipa și sănătatea pipeline-ului de traduceri: tot ce ține site-ul în
           mișcare, într-un singur loc.
         </p>
       </div>
@@ -106,6 +107,10 @@
       <!-- who decides the weekly programme — mirrors importRole on the server -->
       {#if canSchedule}
         <a class="tab" class:on={section === 'programme'} href="/admin/program">Program</a>
+      {/if}
+      <!-- the automatic episode pipeline: admin/coordinator, like the programme -->
+      {#if canSchedule}
+        <a class="tab" class:on={section === 'auto'} href="/admin/automatizare">Automatizare</a>
       {/if}
       <!-- emotes: admin/coordinator, same bar as the programme -->
       {#if canSchedule}

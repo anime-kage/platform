@@ -18,7 +18,16 @@ FROM alpine:3.21
 # text. Noto Sans is also verified to carry the *correct* Romanian glyphs: ș and
 # ț with comma below (U+0219/U+021B), not just the Turkish cedilla forms
 # (U+015F/U+0163) that many fonts substitute.
-RUN adduser -D -H api && apk add --no-cache ca-certificates tzdata ffmpeg font-noto fontconfig
+# aria2: the automatic pipeline's torrent client (handler/auto.go), fetching a
+# new episode from Nyaa; it stops sharing the moment the download is done.
+RUN adduser -D -H api && apk add --no-cache ca-certificates tzdata ffmpeg font-noto fontconfig aria2
+# The subtitle face (subs/ass.go): Hanken Grotesk SemiBold, the site's own UI
+# font, so a burned line looks like the site's player. Not in Alpine's packages,
+# so it ships in fonts/: a static 600 instance of Google Fonts' variable font
+# (fonttools varLib.instancer), because libass picks a static weight reliably
+# and a variable one by luck. Carries ș/ț with comma below. OFL, licence beside it.
+COPY fonts/ /usr/share/fonts/hanken/
+RUN fc-cache -f
 WORKDIR /app
 # Create the two writable directories IN THE IMAGE, owned by api. Docker
 # initialises a named volume from whatever is at its mountpoint, ownership

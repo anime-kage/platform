@@ -35,7 +35,7 @@ func (h *Handler) forgotPassword(w http.ResponseWriter, r *http.Request) {
 		Email string `json:"email"`
 	}
 	if err := httpx.Decode(r, &body); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "Invalid input data")
+		httpx.Error(w, http.StatusBadRequest, "Date invalide. Verifică formularul și încearcă din nou.")
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(body.Email))
@@ -91,7 +91,7 @@ func (h *Handler) resetPassword(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := httpx.Decode(r, &body); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "Invalid input data")
+		httpx.Error(w, http.StatusBadRequest, "Date invalide. Verifică formularul și încearcă din nou.")
 		return
 	}
 	token := strings.TrimSpace(body.Token)

@@ -1,12 +1,20 @@
 import { error, redirect } from '@sveltejs/kit';
 import type { PageServerLoad } from './$types';
-import { getAnime, getEpisodes, listAllAnime, animeRelations } from '$lib/server/api';
+import { getAnime, getEpisodes, listAllAnime, animeRelations, publicSeries } from '$lib/server/api';
 
 /** Episodes per page in the "Episoade" tab. One Piece has 1167 of them, which
  *  rendered as one list was ~750 KB of DOM on top of a 213 KB payload. */
 const EP_PER_PAGE = 100;
 
-export const load: PageServerLoad = async ({ params, url, fetch }) => {
+export const load: PageServerLoad = async ({ params, url, fetch, cookies }) => {
+  // A guest only ever gets the public version of a page that has one: poster,
+  // description, episode titles, no players. Anything else is members-only.
+  if (!cookies.get('ak_token')) {
+    const series = await publicSeries(fetch, params.id);
+    if (!series) throw redirect(303, '/');
+    return { guest: true as const, series };
+  }
+
   // `params.id` is a slug ("91-days") or a numeric id — the API resolves both,
   // so old links and shared numeric URLs keep working.
   const anime = await getAnime(fetch, params.id);

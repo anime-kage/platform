@@ -44,10 +44,10 @@ const (
 
 // Cell is one column of one guess row.
 type Cell struct {
-	Key   string   `json:"key"`
-	Value string   `json:"value"`
-	State string   `json:"state"`
-	Dir   string   `json:"dir,omitempty"`
+	Key   string `json:"key"`
+	Value string `json:"value"`
+	State string `json:"state"`
+	Dir   string `json:"dir,omitempty"`
 	// Parts/PartStates carry multi-valued columns (genres, studios) so each
 	// entry can be coloured on its own.
 	Parts      []string `json:"parts,omitempty"`

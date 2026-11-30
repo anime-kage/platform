@@ -81,7 +81,7 @@
         description: newDesc.trim() || undefined,
         isPublic: newPublic
       });
-      toast.success('Listă creată — adaugă primele titluri!');
+      toast.success('Listă creată. Adaugă primele titluri!');
       goto(`/liste/${res.data.id}`);
     } catch (err) {
       toast.error((err as { error?: string }).error ?? 'Crearea listei a eșuat.');
@@ -199,7 +199,7 @@
         <div class="c-foot">
           <label class="c-pub">
             <input type="checkbox" bind:checked={newPublic} />
-            <span>publică — apare în Liste pentru toată lumea</span>
+            <span>publică: apare în Liste pentru toată lumea</span>
           </label>
           <button class="btn ghost" type="button" onclick={() => (creating = false)}>Anulează</button>
           <button class="btn fill" type="submit" disabled={saving || !newTitle.trim()}>

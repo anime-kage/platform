@@ -1,6 +1,6 @@
 // Package subs parses subtitle files (SRT, ASS/SSA, VTT) into timed events
 // and serializes events back to WebVTT. It exists for the release pipeline
-//: uploaded subs become subtitle_events rows, the editor's live
+// : uploaded subs become subtitle_events rows, the editor's live
 // preview and the publish job serialize the RO column back to one .vtt.
 package subs
 
@@ -20,6 +20,42 @@ type Event struct {
 	StartMs int
 	EndMs   int
 	Text    string
+	// Align places the line on screen, numbered like a phone keypad turned
+	// upside down, as ASS does: 1-3 bottom, 4-6 middle, 7-9 top, each row left,
+	// centre, right. 0 and 2 both mean the usual bottom centre.
+	Align int
+}
+
+// assAlign is the ASS override for a placement, or "" for the default. ASS reads
+// it natively, and in SRT it is the long-standing convention players like VLC,
+// mpv and MPC follow.
+func assAlign(align int) string {
+	if align < 1 || align > 9 || align == 2 {
+		return ""
+	}
+	return `{\an` + strconv.Itoa(align) + `}`
+}
+
+// vttSettings is WebVTT's version of the same placement: line picks the row,
+// position and align the column. Percentages, so it holds at any player size.
+func vttSettings(align int) string {
+	if align < 1 || align > 9 || align == 2 {
+		return ""
+	}
+	var row, col string
+	switch (align - 1) / 3 {
+	case 1:
+		row = " line:50%,center"
+	case 2:
+		row = " line:5%"
+	}
+	switch (align - 1) % 3 {
+	case 0:
+		col = " position:5%,line-left align:left"
+	case 2:
+		col = " position:95%,line-right align:right"
+	}
+	return row + col
 }
 
 // Parse picks the parser from the file extension.
@@ -149,8 +185,8 @@ func ParseASS(data []byte) ([]Event, error) {
 		startMs, err1 := assClockMs(start)
 		endMs, err2 := assClockMs(end)
 		txt = cleanText(strings.NewReplacer(`\N`, "\n", `\n`, "\n", `\h`, " ").Replace(txt))
-		if err1 != nil || err2 != nil || txt == "" {
-			continue
+		if err1 != nil || err2 != nil || txt == "" || IsDrawing(txt) {
+			continue // a {\p1} vector shape is not a line (drawing.go)
 		}
 		events = append(events, Event{StartMs: startMs, EndMs: endMs, Text: txt})
 	}
@@ -171,10 +207,10 @@ func WriteVTT(events []Event) string {
 	b.WriteString("WEBVTT\n\n")
 	for _, e := range events {
 		txt := strings.TrimSpace(e.Text)
-		if txt == "" {
+		if txt == "" || IsDrawing(txt) {
 			continue
 		}
-		fmt.Fprintf(&b, "%s --> %s\n%s\n\n", vttClock(e.StartMs), vttClock(e.EndMs), txt)
+		fmt.Fprintf(&b, "%s --> %s%s\n%s\n\n", vttClock(e.StartMs), vttClock(e.EndMs), vttSettings(e.Align), txt)
 	}
 	return b.String()
 }
@@ -186,10 +222,11 @@ func WriteSRT(events []Event) string {
 	n := 0
 	for _, e := range events {
 		txt := strings.TrimSpace(e.Text)
-		if txt == "" {
+		if txt == "" || IsDrawing(txt) {
 			continue
 		}
 		n++
+		txt = assAlign(e.Align) + txt
 		fmt.Fprintf(&b, "%d\n%s --> %s\n%s\n\n", n, srtClock(e.StartMs), srtClock(e.EndMs), txt)
 	}
 	return b.String()

@@ -14,6 +14,14 @@ const config = {
 		adapter: adapter(),
 		alias: {
 			'$shared': '../shared'
+		},
+		// Open tabs ask once a minute whether a new build has shipped; when one
+		// has, the next click loads the page fresh instead of navigating inside the
+		// old code. Without it a tab kept running whatever it first loaded: after
+		// the 19 Sep dead-login fix, tabs opened days earlier were still sending a
+		// dead login every minute, because nothing ever told them to reload.
+		version: {
+			pollInterval: 60_000
 		}
 	}
 };

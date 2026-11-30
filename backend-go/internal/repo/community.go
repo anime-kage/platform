@@ -71,6 +71,59 @@ func (r *Repo) CommunityReviews(ctx context.Context, limit int) ([]model.Communi
 	return out, nil
 }
 
+// CommunityComments is the Comentarii tab: every visible comment on the site,
+// newest first, replies included. Each row carries where it was posted, so it
+// can link back to the page it belongs to. Comments under a draft announcement
+// are left out, since the post itself is not visible to members yet.
+func (r *Repo) CommunityComments(ctx context.Context, limit, offset int) ([]model.CommunityComment, bool, error) {
+	rows := []model.CommunityComment{}
+	err := pgxscan.Select(ctx, r.pool, &rows, `
+		SELECT c.id, c.content, c.created_at, c.likes_count, c.replies_count,
+		       c.parent_id IS NOT NULL AS is_reply,
+		       u.id AS "user.id", u.username AS "user.username", u.avatar_url AS "user.avatar_url",
+		       CASE WHEN c.announcement_id IS NOT NULL THEN 'announcement'
+		            WHEN c.watchlist_id IS NOT NULL OR c.readlist_id IS NOT NULL THEN 'review'
+		            WHEN c.episode_id IS NOT NULL THEN 'episode'
+		            WHEN c.chapter_id IS NOT NULL THEN 'chapter'
+		            WHEN c.manga_id IS NOT NULL OR rl.id IS NOT NULL THEN 'manga'
+		            ELSE 'anime' END AS kind,
+		       COALESCE(an.title, COALESCE(a.title_romanian, a.title), COALESCE(m.title_romanian, m.title), '') AS target,
+		       CASE WHEN c.episode_id IS NOT NULL THEN 'Episodul ' || e.episode_number
+		            WHEN c.chapter_id IS NOT NULL THEN 'Capitolul ' || ch.chapter_number
+		            WHEN c.watchlist_id IS NOT NULL OR c.readlist_id IS NOT NULL THEN 'Recenzia lui ' || ru.username
+		       END AS detail,
+		       CASE WHEN c.announcement_id IS NOT NULL THEN '/anunturi/' || COALESCE(an.slug, an.id::text)
+		            WHEN c.watchlist_id IS NOT NULL THEN '/anime/' || COALESCE(a.slug, a.id::text) || '/review/' || c.watchlist_id || '#comentarii'
+		            WHEN c.readlist_id IS NOT NULL THEN '/manga/' || COALESCE(m.slug, m.id::text) || '/review/' || c.readlist_id || '#comentarii'
+		            WHEN c.episode_id IS NOT NULL THEN '/anime/' || COALESCE(a.slug, a.id::text) || '/episode/' || e.episode_number
+		            WHEN c.chapter_id IS NOT NULL THEN '/manga/' || COALESCE(m.slug, m.id::text) || '/chapter/' || ch.chapter_number
+		            WHEN m.id IS NOT NULL THEN '/manga/' || COALESCE(m.slug, m.id::text)
+		            ELSE '/anime/' || COALESCE(a.slug, a.id::text) END AS link,
+		       COALESCE(an.cover_url, a.image_url, m.image_url) AS image_url
+		FROM comments c
+		JOIN users u ON u.id = c.user_id
+		LEFT JOIN watchlist w ON w.id = c.watchlist_id
+		LEFT JOIN readlist rl ON rl.id = c.readlist_id
+		LEFT JOIN users ru ON ru.id = COALESCE(w.user_id, rl.user_id)
+		LEFT JOIN episodes e ON e.id = c.episode_id
+		LEFT JOIN chapters ch ON ch.id = c.chapter_id
+		LEFT JOIN anime a ON a.id = COALESCE(c.anime_id, w.anime_id, e.anime_id)
+		LEFT JOIN manga m ON m.id = COALESCE(c.manga_id, rl.manga_id, ch.manga_id)
+		LEFT JOIN announcements an ON an.id = c.announcement_id
+		WHERE c.is_deleted = false
+		  AND (c.announcement_id IS NULL OR an.is_published)
+		ORDER BY c.created_at DESC, c.id DESC
+		LIMIT $1 OFFSET $2`, limit+1, offset)
+	if err != nil {
+		return nil, false, err
+	}
+	more := len(rows) > limit
+	if more {
+		rows = rows[:limit]
+	}
+	return rows, more, nil
+}
+
 // FriendIDs returns the users who mutually follow the viewer (viewer follows
 // them AND they follow viewer) — the "prieteni" whose activity is shown.
 func (r *Repo) FriendIDs(ctx context.Context, userID int) ([]int, error) {

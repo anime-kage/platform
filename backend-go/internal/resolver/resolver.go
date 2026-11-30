@@ -1,6 +1,6 @@
 // Package resolver turns a source's (provider, providerRef) into something the
 // player can actually play — an HLS manifest or MP4 URL (
-//). One Provider implementation per third-party host; the registry is
+// ). One Provider implementation per third-party host; the registry is
 // keyed by the provider name stored on content_links.
 //
 // It lives in-process with the product API for now: the interface is the seam,

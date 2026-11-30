@@ -861,16 +861,18 @@
     display: inline-block;
     max-width: 100%;
     color: #fff;
+    /* Hanken Grotesk SemiBold, the face the burn uses (subs/ass.go), so a line
+       looks the same in this player and in a hardsubbed download. */
     font-family: var(--font-body);
-    /* 3.75cqw matches the burn: ASS uses 72 at PlayResX 1920, which is 3.75%
+    /* 3.65cqw matches the burn: ASS uses 70 at PlayResX 1920, which is 3.65%
        of frame WIDTH, and cqw is a percentage of the player's width. Keeping
-       the two in step is the point — the preview has to show what a viewer
+       the two in step is the point: the preview has to show what a viewer
        gets, and this player draws the same lines the burn would. */
-    font-size: clamp(16px, 3.75cqw, 44px);
-    font-weight: var(--fw-semibold, 600);
+    font-size: clamp(16px, 3.65cqw, 44px);
+    font-weight: 600;
     line-height: 1.35;
     text-wrap: balance;
-      /* A real outline, not a glow. The burned-in version draws a 2.6px solid
+      /* A real outline, not a glow. The burned-in version draws a 3px solid
          border around every glyph (subs/ass.go), which is what makes it read
          crisp; a blurred text-shadow spreads the same darkness over several
          pixels and the letters come out looking thinner and washed out.

@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -194,7 +195,7 @@ func (h *Handler) burnRelease(ctx context.Context, job *repo.HardsubJob, prog *h
 		if e.RoText == "" {
 			continue
 		}
-		cues = append(cues, subs.Event{Idx: len(cues), StartMs: e.StartMs, EndMs: e.EndMs, Text: e.RoText})
+		cues = append(cues, subs.Event{Idx: len(cues), StartMs: e.StartMs, EndMs: e.EndMs, Text: e.RoText, Align: e.Align})
 	}
 	if len(cues) == 0 {
 		return "", errors.New("no-ro-lines")
@@ -227,6 +228,7 @@ func (h *Handler) burnRelease(ctx context.Context, job *repo.HardsubJob, prog *h
 	opt := subs.BurnOptions{
 		Preset: h.cfg.HardsubPreset, Tune: h.cfg.HardsubTune, CRF: h.cfg.HardsubCRF,
 		Nice: h.cfg.HardsubNice, Threads: h.cfg.HardsubThreads,
+		AudioLang: h.releaseAudioLang(ctx, releaseID),
 	}
 	if err := subs.Burn(ctx, videoPath, assPath, outPath, opt, prog.set); err != nil {
 		// A half-written mp4 is worse than none: it would be served as if it
@@ -237,13 +239,19 @@ func (h *Handler) burnRelease(ctx context.Context, job *repo.HardsubJob, prog *h
 	return strconv.Itoa(releaseID) + "/" + outName, nil
 }
 
-// humanBurnError turns a worker failure into something a coordinator can act on.
-// ffmpeg's stderr is useful in the log and unhelpful in a toast.
+// humanBurnError turns a worker failure into something a coordinator can act on:
+// a plain sentence, then the first line ffmpeg complained with, short. The whole
+// of ffmpeg's stderr stays in the log; one line of it says which part failed
+// (the audio, the subtitles, the file) instead of only that something did.
 func humanBurnError(err error) string {
 	if err.Error() == "no-ro-lines" {
-		return "Nicio replică tradusă în română — nu e nimic de încrustat."
+		return "Nicio replică tradusă în română, nu e nimic de pus în hardsub."
 	}
-	return "Încrustarea a eșuat. Vezi logurile serverului pentru detalii ffmpeg."
+	msg := "Hardsub-ul a eșuat."
+	if detail := firstFFmpegLine(err.Error()); detail != "" {
+		msg += " ffmpeg: " + detail
+	}
+	return msg
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -268,7 +276,7 @@ func (h *Handler) queueHardsub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rel.Medium == "manga" {
-		httpx.Error(w, http.StatusBadRequest, "Încrustarea e doar pentru episoade video.")
+		httpx.Error(w, http.StatusBadRequest, "Hardsub-ul e doar pentru episoade video.")
 		return
 	}
 	// Either location counts. Checking only staging_path here was a leftover from
@@ -289,10 +297,10 @@ func (h *Handler) queueHardsub(w http.ResponseWriter, r *http.Request) {
 	}
 	if !queued {
 		// Already queued or running — a second click, not an error.
-		httpx.JSON(w, http.StatusOK, map[string]string{"message": "Încrustarea e deja în curs."})
+		httpx.JSON(w, http.StatusOK, map[string]string{"message": "Hardsub-ul e deja în curs."})
 		return
 	}
-	httpx.JSON(w, http.StatusAccepted, map[string]string{"message": "Încrustare pusă în coadă."})
+	httpx.JSON(w, http.StatusAccepted, map[string]string{"message": "Hardsub pus în coadă."})
 }
 
 // DELETE /api/releases/{id}/hardsub  (content role) — stop.
@@ -378,14 +386,14 @@ func (h *Handler) releaseDownloadHardsub(w http.ResponseWriter, r *http.Request)
 	}
 	st, err := h.repo.HardsubStatus(r.Context(), rel.ID)
 	if err != nil || st.Path == nil || st.State == nil || *st.State != "done" {
-		httpx.Error(w, http.StatusNotFound, "Nu există încă un video cu subtitrarea încrustată.")
+		httpx.Error(w, http.StatusNotFound, "Nu există încă un video hardsub.")
 		return
 	}
 	path := filepath.Join(h.cfg.StagingDir, filepath.FromSlash(*st.Path))
 	f, err := os.Open(path)
 	if err != nil {
 		// The row says done but the file is gone — staging was cleaned.
-		httpx.Error(w, http.StatusNotFound, "Fișierul încrustat nu mai există în staging.")
+		httpx.Error(w, http.StatusNotFound, "Fișierul hardsub nu mai există în staging.")
 		return
 	}
 	defer f.Close()
@@ -397,5 +405,27 @@ func (h *Handler) releaseDownloadHardsub(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Content-Disposition",
 		fmt.Sprintf(`attachment; filename="%s.ro-hardsub.mp4"`, downloadBase(rel)))
+	allowLongDownload(w)
 	http.ServeContent(w, r, "hardsub.mp4", fi.ModTime(), f)
+}
+
+// firstFFmpegLine is the first line of ffmpeg's complaint in a burn error
+// ("ffmpeg burn: exit status 234: [aac @ 0x..] Unsupported channel layout ..."),
+// without the "[aac @ 0x...]" address prefix, at most 160 characters.
+func firstFFmpegLine(s string) string {
+	if i := strings.Index(s, "exit status"); i >= 0 {
+		if j := strings.Index(s[i:], ": "); j >= 0 {
+			s = s[i+j+2:]
+		}
+	}
+	s = strings.TrimSpace(strings.SplitN(s, "\n", 2)[0])
+	if strings.HasPrefix(s, "[") {
+		if j := strings.Index(s, "] "); j >= 0 {
+			s = s[j+2:]
+		}
+	}
+	if len(s) > 160 {
+		s = s[:160] + "…"
+	}
+	return s
 }

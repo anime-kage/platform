@@ -12,10 +12,10 @@ func TestGuessMatches(t *testing.T) {
 		{"monkey luffy", "Monkey D. Luffy", true},
 		{"MONKEY   luffy", "Monkey D. Luffy", true},
 		{"monkey", "Monkey D. Luffy", true},
-		{"d", "Monkey D. Luffy", false},   // too short to stand alone
+		{"d", "Monkey D. Luffy", false}, // too short to stand alone
 		{"zoro", "Monkey D. Luffy", false},
-		{"rem", "Rem", true},              // short, but it is the whole name
-		{"ubel", "Übel", true},            // diacritics folded
+		{"rem", "Rem", true},   // short, but it is the whole name
+		{"ubel", "Übel", true}, // diacritics folded
 		{"Übel", "Ubel", true},
 		{"frieren", "Frieren", true},
 		{"fern", "Frieren", false},
@@ -34,14 +34,14 @@ func TestGuessNear(t *testing.T) {
 		guess, name string
 		want        bool
 	}{
-		{"wuffy", "Monkey D. Luffy", true},      // one letter out
-		{"lufy", "Monkey D. Luffy", true},       // a dropped letter
+		{"wuffy", "Monkey D. Luffy", true}, // one letter out
+		{"lufy", "Monkey D. Luffy", true},  // a dropped letter
 		{"monkeu", "Monkey D. Luffy", true},
-		{"zoro", "Monkey D. Luffy", false},      // a different character
+		{"zoro", "Monkey D. Luffy", false}, // a different character
 		{"biscut", "Biscuit Krueger", true},
 		{"kruger", "Biscuit Krueger", true},
 		{"naruto", "Biscuit Krueger", false},
-		{"frieren", "Frieren", false},           // exact, so it is a win not a near miss
+		{"frieren", "Frieren", false}, // exact, so it is a win not a near miss
 	}
 	for _, c := range cases {
 		if got := GuessNear(c.guess, c.name); got != c.want {

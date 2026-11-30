@@ -112,7 +112,9 @@ export const load: PageServerLoad = async ({ params, fetch }) => {
         following: real.network.following,
         memberSince: real.user.createdAt ?? null,
         // their chosen series backdrop; null for most members
-        banner: real.banner ?? null
+        banner: real.banner ?? null,
+        // their active Pokémon, a small picture beside the name
+        companion: real.companion ?? null
       },
       stats: real.stats as UserStats,
       favorites: favorites.length ? favorites : (showcase?.favorites ?? []),
@@ -159,7 +161,8 @@ export const load: PageServerLoad = async ({ params, fetch }) => {
       following: member.following,
       memberSince: null,
       // seeded showcase profiles have no real account to carry a backdrop
-      banner: null
+      banner: null,
+      companion: null
     },
     stats: null,
     favorites: showcase.favorites,

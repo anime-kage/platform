@@ -27,6 +27,8 @@ import (
 // BurnOptions are the encode knobs. Zero values are filled with the defaults
 // that were actually measured, so callers can pass BurnOptions{}.
 type BurnOptions struct {
+	// AudioLang is the audio track kept: "jpn" (also when empty) or "eng".
+	AudioLang string
 	// CRF is the quality target: lower is better and bigger. 20 is a
 	// reasonable floor for anime, which shows banding in gradients before it
 	// shows blocking.
@@ -92,10 +94,10 @@ func Burn(ctx context.Context, videoPath, assPath, outPath string, opt BurnOptio
 		"ffmpeg", "-nostdin", "-v", "error", "-y",
 		"-i", videoPath,
 		"-vf", filter,
-		// First video and (optional) first audio only. -sn drops the source's
+		// First video and (optional) the Japanese audio only (audio.go). -sn drops the source's
 		// own subtitle tracks: they are now in the picture, and a fansub MKV
 		// often carries a dozen more that have no business in the output.
-		"-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+		"-map", "0:v:0", "-map", fmt.Sprintf("0:a:%d?", audioTrack(ctx, videoPath, opt.AudioLang)), "-sn", "-dn",
 		"-c:v", "libx264", "-preset", opt.Preset, "-crf", strconv.Itoa(opt.CRF),
 	}
 	if opt.Threads > 0 {
@@ -122,7 +124,10 @@ func Burn(ctx context.Context, videoPath, assPath, outPath string, opt BurnOptio
 		"-pix_fmt", "yuv420p",
 		// AAC rather than copy: MP4 cannot carry FLAC or some of what an MKV
 		// source may hold, and audio re-encoding is cheap next to the video.
-		"-c:a", "aac", "-b:a", "192k",
+		// -ac 2: stereo. A web rip's 5.1 track often has no channel layout
+		// ("6 channels"), which the aac encoder refuses outright, and the
+		// players the copy goes to play stereo anyway (October 2026, Netflix rip).
+		"-c:a", "aac", "-b:a", "192k", "-ac", "2",
 		"-movflags", "+faststart",
 		"-progress", "pipe:1", "-nostats",
 		"-f", "mp4", outPath,

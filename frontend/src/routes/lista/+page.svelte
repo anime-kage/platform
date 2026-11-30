@@ -123,7 +123,7 @@
   {:else}
     <div class="empty">
       <p class="empty-t">Watchlistul tău e gol.</p>
-      <p class="empty-m">Adaugă titlurile pe care vrei să le vezi — le găsești apoi aici, ca pe Letterboxd.</p>
+      <p class="empty-m">Adaugă titlurile pe care vrei să le vezi și le găsești aici.</p>
       <a class="btn fill" href={media === 'anime' ? '/anime' : '/manga'}>Răsfoiește {media === 'anime' ? 'catalogul' : 'biblioteca'}</a>
     </div>
   {/if}

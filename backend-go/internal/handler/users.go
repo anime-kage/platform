@@ -57,7 +57,7 @@ func (h *Handler) updateMyProfile(w http.ResponseWriter, r *http.Request) {
 		Favorites      []model.FavoriteRef `json:"favorites"`
 	}
 	if err := httpx.Decode(r, &body); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "Invalid input data")
+		httpx.Error(w, http.StatusBadRequest, "Date invalide. Verifică formularul și încearcă din nou.")
 		return
 	}
 
@@ -65,11 +65,11 @@ func (h *Handler) updateMyProfile(w http.ResponseWriter, r *http.Request) {
 	if body.Username != nil {
 		u := *body.Username
 		if len(u) < 3 || len(u) > 50 {
-			httpx.Error(w, http.StatusBadRequest, "Username must be between 3 and 50 characters")
+			httpx.Error(w, http.StatusBadRequest, "Numele de utilizator trebuie să aibă între 3 și 50 de caractere.")
 			return
 		}
 		if !handleRe.MatchString(u) {
-			httpx.Error(w, http.StatusBadRequest, "Username can only contain letters, numbers, and underscores")
+			httpx.Error(w, http.StatusBadRequest, "Numele de utilizator poate conține doar litere, cifre și _ (fără spații).")
 			return
 		}
 		upd.Username = &u
@@ -97,7 +97,7 @@ func (h *Handler) updateMyProfile(w http.ResponseWriter, r *http.Request) {
 	user, err := h.repo.UpdateProfile(r.Context(), userID, upd)
 	if err != nil {
 		if repo.IsUniqueViolation(err) {
-			httpx.Error(w, http.StatusConflict, "Username is already taken")
+			httpx.Error(w, http.StatusConflict, "Numele de utilizator e deja folosit. Alege altul.")
 			return
 		}
 		httpx.Internal(w, "update profile", err)
@@ -237,10 +237,24 @@ func (h *Handler) publicProfile(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, "fetch profile", err)
 		return
 	}
+	// The member's Pokémon, for signed-in viewers only: the site is members-only
+	// and the Pokémon are never shown where a guest could see them.
+	var companion any
+	if viewerID(r) != nil {
+		id, err := h.repo.ShownCompanion(r.Context(), user.ID)
+		if err != nil {
+			httpx.Internal(w, "fetch profile", err)
+			return
+		}
+		if id != nil {
+			companion = formOf(*id)
+		}
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{
-		"user":   user,
-		"stats":  stats,
-		"banner": banner,
+		"user":      user,
+		"stats":     stats,
+		"banner":    banner,
+		"companion": companion,
 		"network": model.FollowNetwork{
 			Followers: followers, Following: following, IsFollowing: isFollowing,
 		},
@@ -468,7 +482,7 @@ func (h *Handler) updateWatchlist(w http.ResponseWriter, r *http.Request) {
 	}
 	var body listBody
 	if err := httpx.Decode(r, &body); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "Invalid input data")
+		httpx.Error(w, http.StatusBadRequest, "Date invalide. Verifică formularul și încearcă din nou.")
 		return
 	}
 	if body.Status == "" {
@@ -584,7 +598,7 @@ func (h *Handler) updateReadlist(w http.ResponseWriter, r *http.Request) {
 	}
 	var body listBody
 	if err := httpx.Decode(r, &body); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "Invalid input data")
+		httpx.Error(w, http.StatusBadRequest, "Date invalide. Verifică formularul și încearcă din nou.")
 		return
 	}
 	if body.Status == "" {

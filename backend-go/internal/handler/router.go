@@ -6,8 +6,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/go-chi/cors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"animekage/backend/internal/httpx"
 	mw "animekage/backend/internal/middleware"
@@ -44,7 +44,14 @@ func (h *Handler) Routes() http.Handler {
 		AllowCredentials: true,
 		MaxAge:           300,
 	}))
-	r.Use(mw.RateLimit(300, 100, h.cfg.TrustedProxies)) // global per-IP ceiling
+	// Global per-IP ceiling. Burst 150 rather than 100 because a single page
+	// load legitimately fires ~36 requests (SvelteKit data + API) and several
+	// tabs should not collide; the sustained rate is unchanged.
+	//
+	// /uploads is lifted out and given its own bucket below: those are static
+	// files served from disk, and counting a chat window's ~100 emotes against
+	// the API allowance is what rejected 15 emote images for a member.
+	r.Use(mw.SkipPrefix(mw.RateLimit(300, 150, h.cfg.TrustedProxies), "/uploads/"))
 
 	r.Get("/health", h.health)
 
@@ -54,9 +61,14 @@ func (h *Handler) Routes() http.Handler {
 	// operational detail, not public data.
 	r.Handle("/metrics", promhttp.Handler())
 
-	// uploaded files (avatars); directory browsing off
+	// uploaded files (avatars, emotes); directory browsing off.
+	//
+	// Its own generous bucket, not a free pass: a chat with a busy emote set
+	// opens well over a hundred of these at once, so the burst has to clear
+	// that in one go, while 600/min still caps anyone hammering the disk.
+	uploadLimit := mw.RateLimit(600, 300, h.cfg.TrustedProxies)
 	fs := http.StripPrefix("/uploads/", http.FileServer(http.Dir(h.cfg.UploadsDir)))
-	r.Get("/uploads/*", func(w http.ResponseWriter, req *http.Request) {
+	r.With(uploadLimit).Get("/uploads/*", func(w http.ResponseWriter, req *http.Request) {
 		fs.ServeHTTP(w, req)
 	})
 
@@ -80,7 +92,9 @@ func (h *Handler) Routes() http.Handler {
 	curateRole := mw.RequireRole("admin", "coordinator", "moderator")
 	// the /verify review gate — verifier is a dedicated role;
 	// moderators/admins count as coordinators
-	verifierRole := mw.RequireRole("admin", "moderator", "verifier")
+	// the verdict on a release: coordinators verify too (the automatic
+	// pipeline sends every new episode to verifiers, coordinators and admins)
+	verifierRole := mw.RequireRole("admin", "moderator", "verifier", "coordinator")
 	// live-chat moderation (8.6) — staff moderate the room they sit in; the
 	// rank rule in chatmod.go stops it being used sideways or upwards
 	chatModRole := mw.RequireRole(chatModRoles...)
@@ -106,6 +120,9 @@ func (h *Handler) Routes() http.Handler {
 		// Adding a route here widens what an unauthenticated scraper can read.
 		r.Get("/config", h.publicConfig)
 		r.Get("/landing", h.landing)
+		// the few series pages open to guests and search engines (public.go)
+		r.Get("/public/series", h.publicSeriesList)
+		r.Get("/public/series/{slug}", h.publicSeries)
 
 		// editorially curated placements. Read used to be public
 		// because the landing page assembled its collage from it; /landing now
@@ -121,6 +138,8 @@ func (h *Handler) Routes() http.Handler {
 		// homepage feed: latest published RO-subtitle releases (anime + manga).
 		// Only /home reads it, and /home is behind the login now.
 		r.With(requireAuth).Get("/recent-releases", h.recentReleases)
+		// a member's year on the site (wrapped.go)
+		r.With(requireAuth).Get("/wrapped", h.wrapped)
 
 		r.Route("/auth", func(r chi.Router) {
 			// login/register get a much tighter bucket: brute force was the
@@ -223,6 +242,7 @@ func (h *Handler) Routes() http.Handler {
 		r.With(requireAuth).Put("/episodes/{id}/progress", h.saveProgress)
 		// one view per member per episode; what the home leaderboards rank by
 		r.With(requireAuth).Post("/episodes/{id}/view", h.recordEpisodeView)
+		r.With(requireAuth).Post("/episodes/{id}/view/time", h.addEpisodeViewTime)
 		// Free-text and member-submitted, so it gets its own tight bucket
 		// rather than the global one — a report form is easy to sit on.
 		r.With(requireAuth, mw.RateLimit(10, 5, h.cfg.TrustedProxies)).
@@ -240,6 +260,7 @@ func (h *Handler) Routes() http.Handler {
 			Get("/episodes/{id}/subtitles.srt", h.episodeSubtitleSRT)
 		r.With(requireAuth, contentRole).Delete("/subtitles/{id}", h.deleteSubtitle)
 		r.With(requireAuth).Get("/chapters/{id}/pages", h.chapterPages)
+		r.With(requireAuth).Post("/chapters/{id}/view/time", h.addChapterViewTime)
 		r.With(mw.TokenFromQuery, requireAuth).Get("/chapters/{id}/pageimg/{idx}", h.chapterPageImage)
 		r.With(requireAuth, contentRole).Put("/chapters/{id}/pages", h.setChapterPages)
 		r.With(requireAuth, contentRole).Post("/chapters/{id}/pages/upload", h.uploadChapterPages)
@@ -258,6 +279,8 @@ func (h *Handler) Routes() http.Handler {
 			r.With(contentRole).Get("/storage", h.adminStorage)
 			r.With(contentRole).Get("/health-gaps", h.adminHealthGaps)
 			r.With(contentRole).Get("/episodes/{id}/links", h.adminEpisodeLinks)
+			// who is credited on a published release (episode page, admins only)
+			r.With(mw.RequireRole("admin")).Put("/releases/{id}/credits", h.setReleaseCredits)
 
 			// moderation queue + panel overview/team
 			modRole := mw.RequireRole("admin", "moderator")
@@ -272,6 +295,16 @@ func (h *Handler) Routes() http.Handler {
 			r.With(modRole).Post("/users/{id}/ban", h.banUser)
 			r.With(adminOnly).Put("/users/{id}/role", h.changeUserRole)
 			r.With(adminOnly).Put("/users/{id}/release-cap", h.setUserReleaseCap)
+
+			// the automatic episode pipeline (handler/auto.go)
+			autoRole := mw.RequireRole("admin", "coordinator")
+			r.With(autoRole).Get("/auto", h.autoOverview)
+			r.With(autoRole).Get("/auto/nyaa", h.previewNyaa)
+			r.With(autoRole).Post("/auto/feeds", h.createAutoFeed)
+			r.With(autoRole).Put("/auto/feeds/{id}", h.updateAutoFeed)
+			r.With(autoRole).Delete("/auto/feeds/{id}", h.deleteAutoFeed)
+			r.With(autoRole).Post("/auto/feeds/{id}/active", h.setAutoFeedActive)
+			r.With(autoRole).Post("/auto/jobs/{id}/retry", h.retryAutoJob)
 		})
 
 		// release pipeline: staging uploads, the editor's event
@@ -301,6 +334,11 @@ func (h *Handler) Routes() http.Handler {
 			r.Get("/{id}/events", h.releaseEvents)
 			r.Post("/{id}/events", h.appendReleaseEvent)
 			r.Put("/{id}/events/{idx}", h.updateReleaseEvent)
+			// who else has the release open, and the lines they saved (presence.go)
+			r.Post("/{id}/presence", h.releasePresence)
+			r.Delete("/{id}/presence", h.leavePresence)
+			// the editor's selection bar: shift timing / move on screen, many lines at once
+			r.Patch("/{id}/events", h.patchReleaseEvents)
 			r.With(contentRole).Post("/{id}/translate", h.translateRelease)
 			r.Get("/{id}/translate/status", h.translationStatusHandler)
 			r.Get("/{id}/video", h.releaseVideo)
@@ -309,6 +347,9 @@ func (h *Handler) Routes() http.Handler {
 			// the uploader is usually not a coordinator. loadRelease already
 			// enforces who may see the release at all.
 			r.Get("/{id}/remux", h.remuxStatus)
+			// The editor's "convert for preview" button, when its player cannot
+			// play the file. Same gate as the status above.
+			r.Post("/{id}/remux", h.requestPreviewConversion)
 			r.Get("/{id}/subtitle.srt", h.releaseSubtitleSRT)
 			r.Get("/{id}/download", h.releaseDownload)        // video + RO soft-sub (.mkv), to keep
 			r.Get("/{id}/download.mp4", h.releaseDownloadMP4) // video only, to upload to a host
@@ -363,6 +404,7 @@ func (h *Handler) Routes() http.Handler {
 			r.Use(requireAuth)                    // members, reviews, forum — none of it is public now
 			r.Get("/members", h.communityMembers) // personalises isFollowing
 			r.Get("/reviews", h.communityReviews)
+			r.Get("/comments", h.communityComments)
 			r.Get("/stats", h.communityStats)
 			r.Get("/team", h.communityTeam)
 			r.Get("/hall-of-fame", h.communityHallOfFame)
@@ -402,9 +444,25 @@ func (h *Handler) Routes() http.Handler {
 			r.Post("/puzzles/{id}/guess", h.gamesGuess)
 			r.Post("/puzzles/{id}/hint", h.gamesHint)
 			r.Get("/characters", h.gamesCharSearch)
+			r.Post("/characters/{id}/image", h.gamesCharImage)
 			r.Get("/leaderboard", h.gamesLeaderboard)
+			r.Get("/shop", h.gamesShop)
+			r.Post("/shop/{code}/buy", h.gamesShopBuy)
+			r.Get("/companions", h.gamesCompanions)
+			r.Get("/companions/active", h.gamesActiveCompanion)
+			r.Post("/companions/egg", h.gamesHatchEgg)
+			r.Post("/companions/{line}/active", h.gamesSetActiveCompanion)
+			r.Post("/companions/{line}/feed", h.gamesCareCompanion("feed"))
+			r.Post("/companions/{line}/pet", h.gamesCareCompanion("pet"))
+			r.Post("/companions/{line}/evolve", h.gamesEvolveCompanion)
+			r.Post("/companions/{line}/shown", h.gamesShowCompanionForm)
 			r.Post("/puzzles/{id}/characters", h.gamesSubmitChars)
 			r.Post("/puzzles/{id}/groups", h.gamesSubmitGroups)
+
+			// The endless mode. Not a puzzle route: it has no daily board, so
+			// there is no id to hang it off.
+			r.Get("/hilo", h.gamesHilo)
+			r.Post("/hilo/guess", h.gamesHiloGuess)
 		})
 
 		// custom chat emotes. Any member reads them (the chat renders them and
@@ -447,6 +505,8 @@ func (h *Handler) Routes() http.Handler {
 			r.Get("/unread-count", h.notificationsUnread)
 			r.Post("/read-all", h.markAllNotificationsRead)
 			r.Post("/{id}/read", h.markNotificationRead)
+			r.Delete("/", h.deleteNotifications) // ?read=1: only the read ones
+			r.Delete("/{id}", h.deleteNotification)
 		})
 
 		// custom user lists ("Liste") — member browse + owner CRUD

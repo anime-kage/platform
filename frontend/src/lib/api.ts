@@ -1,4 +1,6 @@
 import type {
+  EditorPresence,
+  EditorLineChange,
   User,
   Anime,
   Manga,
@@ -32,6 +34,8 @@ import type {
   GameLeaderRow,
   GameCharHit,
   GamePuzzle,
+  GameHiloState,
+  GameHiloResult,
   Review,
   HistoryDay,
   FollowNetwork,
@@ -59,6 +63,8 @@ import type {
   Notification,
   CommunityMember,
   CommunityReview,
+  CommunityComment,
+  Wrapped,
   ActivityEvent,
   CommunityStats,
   CommunityTeamMember,
@@ -72,7 +78,14 @@ import type {
   Announcement,
   ScheduleSlot,
   Emote,
-  EpisodeReport
+  EpisodeReport,
+  ShopItem,
+  CompanionCatalogue,
+  AutoFeed,
+  AutoJob,
+  Companion,
+  CompanionForm,
+  HatchResult
 } from '$shared/types';
 import { mediaUrl } from './media';
 
@@ -126,9 +139,31 @@ const uploadAborted = () => ({
   message: 'Încărcare anulată.'
 });
 
+/** Why this tab's login changed underneath it. */
+export type SessionChange = 'expired' | 'logout' | 'changed';
+
+// A 401 from these means wrong credentials, not a login that has run out.
+const CREDENTIAL_ENDPOINTS = new Set(['/api/auth/login', '/api/auth/register', '/api/auth/logout']);
+
+/** The account a JWT belongs to, read from its payload; null if it can't be read. */
+function tokenUserId(token: string): number | null {
+  try {
+    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const id = JSON.parse(atob(part)).userId;
+    return typeof id === 'number' ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+// Set just before a dead login is cleared, so the other tabs, which only see
+// the token disappear, can tell an expiry from someone pressing logout.
+const END_REASON_KEY = 'auth_end_reason';
+
 class ApiClient {
   private baseUrl: string;
   private token: string | null = null;
+  private sessionListener: ((reason: SessionChange) => void) | null = null;
 
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl;
@@ -139,10 +174,37 @@ class ApiClient {
       // working browser token and no server-side credential, which reads as
       // "logged in, but every page 401s". Re-mirroring on load repairs that.
       if (stored) this.setToken(stored);
+
+      // Tabs share localStorage, but each keeps the token it read at load in
+      // memory. A login in another tab never reached an old tab, which kept its
+      // own token and, once that expired, sent every progress save and badge
+      // poll as a silent 401. On 17 Sep one tab like that ran for six hours
+      // beside a working one and none of its saves counted.
+      window.addEventListener('storage', (e) => {
+        if (e.key !== 'auth_token') return;
+        if (e.newValue) {
+          if (e.newValue === this.token) return;
+          const sameAccount = this.token !== null && tokenUserId(e.newValue) === tokenUserId(this.token);
+          this.token = e.newValue; // the cookie is shared; the other tab already wrote it
+          // Same person with a fresher login: nothing on the page changes, so
+          // say nothing. Reloading who we are would re-run the episode page's
+          // loads and could jump a video that is playing.
+          if (!sameAccount) this.sessionListener?.('changed');
+        } else if (this.token) {
+          this.token = null;
+          const expired = localStorage.getItem(END_REASON_KEY) === 'expired';
+          this.sessionListener?.(expired ? 'expired' : 'logout');
+        }
+      });
     }
   }
 
-  private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+  /** Called when this tab's login expires, is replaced, or is logged out elsewhere. */
+  onSessionChange(listener: (reason: SessionChange) => void): void {
+    this.sessionListener = listener;
+  }
+
+  private async request<T>(endpoint: string, options: RequestInit = {}, retried = false): Promise<T> {
     const url = `${this.baseUrl}${endpoint}`;
 
     // FormData must set its own Content-Type: the header carries the multipart
@@ -155,11 +217,32 @@ class ApiClient {
       ...(options.headers as Record<string, string>),
     };
 
-    if (this.token) {
-      headers.Authorization = `Bearer ${this.token}`;
+    const sent = this.token;
+    if (sent) {
+      headers.Authorization = `Bearer ${sent}`;
     }
 
     const response = await fetch(url, { ...options, headers });
+
+    // The token this request carried is no longer accepted. Before this, the
+    // error was simply thrown: the page carried on, the badge poll 401'd every
+    // minute and the player's progress saves were dropped without a word.
+    if (response.status === 401 && sent && !CREDENTIAL_ENDPOINTS.has(endpoint)) {
+      // Another tab may already hold a newer login: take it and try once more.
+      // Safe for writes too, since the server refuses before doing anything.
+      const stored = typeof window !== 'undefined' ? localStorage.getItem('auth_token') : null;
+      if (!retried && stored && stored !== sent) {
+        this.setToken(stored);
+        return this.request<T>(endpoint, options, true);
+      }
+      // Otherwise the login is dead everywhere. Only the first of several
+      // requests failing together does this; the rest find the token gone.
+      if (this.token === sent) {
+        if (typeof window !== 'undefined') localStorage.setItem(END_REASON_KEY, 'expired');
+        this.clearToken();
+        this.sessionListener?.('expired');
+      }
+    }
 
     if (!response.ok) {
       const error: ApiError = await response.json().catch(() => ({
@@ -515,6 +598,8 @@ class ApiClient {
     network: FollowNetwork;
     /** their chosen series backdrop (PLAN 8.17); null for most members */
     banner: ProfileBanner | null;
+    /** their active Pokémon; null when they have none, or the viewer is signed out */
+    companion: CompanionForm | null;
   }> {
     return this.request(`/api/users/${encodeURIComponent(username)}`);
   }
@@ -1253,6 +1338,27 @@ class ApiClient {
     return this.request(`/api/episodes/${episodeId}/view`, { method: 'POST' });
   }
 
+  /**
+   * Seconds the episode page was open and in view since its last report
+   * (handler/progress.go). keepalive lets the last report outlive the page.
+   */
+  async addEpisodeViewTime(episodeId: number, seconds: number, keepalive = false): Promise<void> {
+    await this.request(`/api/episodes/${episodeId}/view/time`, {
+      method: 'POST',
+      body: JSON.stringify({ seconds }),
+      keepalive
+    });
+  }
+
+  /** The same for a manga chapter; the first report records it as opened. */
+  async addChapterViewTime(chapterId: number, seconds: number, keepalive = false): Promise<void> {
+    await this.request(`/api/chapters/${chapterId}/view/time`, {
+      method: 'POST',
+      body: JSON.stringify({ seconds }),
+      keepalive
+    });
+  }
+
   // ── Skip marks ─────────────────────────────────────────────────
 
   /** Our marks, falling back to AniSkip server-side; nulls when unknown. */
@@ -1503,9 +1609,19 @@ class ApiClient {
       progress: number;
       position: number;
       error?: string;
+      /** the job converts the video (or did), rather than only rewrapping it */
+      encode: boolean;
     };
   }> {
     return this.request(`/api/releases/${releaseId}/remux`);
+  }
+
+  /** Ask the server to convert the video into a format every browser plays,
+   *  for when the editor's own player cannot play the preview. Answers with
+   *  the same status as getRemuxStatus. */
+  async requestPreviewConversion(releaseId: number) {
+    return this.request<Awaited<ReturnType<ApiClient['getRemuxStatus']>>>(
+      `/api/releases/${releaseId}/remux`, { method: 'POST' });
   }
 
   async getReleaseEvents(id: number): Promise<{ data: SubtitleEvent[] }> {
@@ -1542,6 +1658,24 @@ class ApiClient {
     });
   }
 
+  /** Move several lines at once: in time (each keeps its duration) and/or on
+   *  screen. Answers with what was stored, since a shift stops at the start of
+   *  the episode. */
+  async editReleaseEvents(
+    id: number,
+    body: { indices: number[]; shiftMs?: number; endShiftMs?: number; align?: number }
+  ): Promise<{ data: { idx: number; startMs: number; endMs: number; position: 'top' | 'bottom'; align: number }[] }> {
+    return this.request(`/api/releases/${id}/events`, { method: 'PATCH', body: JSON.stringify(body) });
+  }
+
+  /** Set one line's start and end, from the editor's line panel. */
+  async setReleaseEventTiming(id: number, idx: number, startMs: number, endMs: number): Promise<{ message: string }> {
+    return this.request(`/api/releases/${id}/events/${idx}`, {
+      method: 'PUT',
+      body: JSON.stringify({ startMs, endMs }),
+    });
+  }
+
   /** Per-row autosave from the /translate editor; marks the row human-edited. */
   async saveReleaseEvent(id: number, idx: number, roText: string): Promise<{ message: string }> {
     return this.request(`/api/releases/${id}/events/${idx}`, {
@@ -1554,9 +1688,15 @@ class ApiClient {
    * Staging video URL for a native <video src>. Media elements can't send
    * headers, so the JWT rides along as ?token= (accepted only on this route).
    */
-  releaseVideoUrl(id: number): string {
-    const token = this.token ? `?token=${encodeURIComponent(this.token)}` : '';
-    return `${this.baseUrl}/api/releases/${id}/video${token}`;
+  /** version changes the URL after the stored video is replaced (a conversion),
+   *  so the browser fetches the new file instead of reusing its copy of the old
+   *  one under the same address: the converted preview otherwise kept failing. */
+  releaseVideoUrl(id: number, version = 0): string {
+    const q = new URLSearchParams();
+    if (this.token) q.set('token', this.token);
+    if (version) q.set('v', String(version));
+    const qs = q.toString();
+    return `${this.baseUrl}/api/releases/${id}/video${qs ? `?${qs}` : ''}`;
   }
 
   /**
@@ -1598,6 +1738,24 @@ class ApiClient {
 
   async submitRelease(id: number): Promise<{ message: string; translated: number; total: number }> {
     return this.request(`/api/releases/${id}/submit`, { method: 'POST' });
+  }
+
+  /** Heartbeat for the editor: who else is here, and what they saved since `since` (-1 on the first). */
+  async releasePresence(
+    id: number,
+    body: { idx: number | null; editing: boolean; since: number }
+  ): Promise<{ data: { people: EditorPresence[]; changes: EditorLineChange[]; seq: number; reload: boolean } }> {
+    return this.request(`/api/releases/${id}/presence`, { method: 'POST', body: JSON.stringify(body) });
+  }
+  async leaveReleasePresence(id: number): Promise<void> {
+    await this.request(`/api/releases/${id}/presence`, { method: 'DELETE', keepalive: true });
+  }
+  /** Admin: who is credited on a published release; null removes a credit. */
+  async setReleaseCredits(
+    id: number,
+    body: { translatorId: number | null; verifierId: number | null; publisherId: number | null }
+  ): Promise<{ message: string }> {
+    return this.request(`/api/admin/releases/${id}/credits`, { method: 'PUT', body: JSON.stringify(body) });
   }
 
   async approveRelease(id: number): Promise<{ message: string }> {
@@ -1700,6 +1858,7 @@ class ApiClient {
   setToken(token: string): void {
     this.token = token;
     if (typeof window !== 'undefined') {
+      localStorage.removeItem(END_REASON_KEY);
       localStorage.setItem('auth_token', token);
       const secure = location.protocol === 'https:' ? '; Secure' : '';
       // 7d, matching the backend's default JWT_EXPIRES_IN. An expired cookie
@@ -1733,6 +1892,14 @@ class ApiClient {
 
   async getCommunityReviews(): Promise<{ data: CommunityReview[] }> {
     return this.request('/api/community/reviews');
+  }
+
+  async getWrapped(): Promise<{ data: Wrapped; opensAt: string; preview: boolean }> {
+    return this.request('/api/wrapped');
+  }
+
+  async getCommunityComments(offset = 0): Promise<{ data: CommunityComment[]; hasMore: boolean }> {
+    return this.request(`/api/community/comments?offset=${offset}`);
   }
 
   async getCommunityActivity(): Promise<{ data: ActivityEvent[]; friends: number }> {
@@ -1923,6 +2090,15 @@ class ApiClient {
     return this.request(`/api/notifications/${id}/read`, { method: 'POST' });
   }
 
+  async deleteNotification(id: number): Promise<void> {
+    await this.request(`/api/notifications/${id}`, { method: 'DELETE' });
+  }
+
+  /** Empties the inbox, or only the read ones. */
+  async deleteNotifications(onlyRead: boolean): Promise<{ deleted: number }> {
+    return this.request(`/api/notifications${onlyRead ? '?read=1' : ''}`, { method: 'DELETE' });
+  }
+
   /**
    * Resolve a relative URL (like /uploads/avatars/...) to a full backend URL
    */
@@ -1978,9 +2154,97 @@ class ApiClient {
     return this.request(`/api/games/puzzles/${puzzleId}/hint`, { method: 'POST' });
   }
 
+  // ── Automatic episode pipeline (admin/coordinator) ──────────────────────
+  async getAutoOverview(): Promise<{ data: { feeds: AutoFeed[]; jobs: AutoJob[]; enabled: boolean; streamtapeReady: boolean } }> {
+    return this.request('/api/admin/auto');
+  }
+  async previewNyaa(q: string): Promise<{ data: { title: string; episode: number; published: string; seeders: number; season: number }[] }> {
+    return this.request(`/api/admin/auto/nyaa?q=${encodeURIComponent(q)}`);
+  }
+  async saveAutoFeed(
+    feed: {
+      animeId: number;
+      query: string;
+      nextEpisode: number;
+      episodeOffset: number;
+      active: boolean;
+      minSeeders: number;
+      audioLang: 'jpn' | 'eng';
+      season: number;
+    },
+    id?: number
+  ): Promise<{ data: { id: number } }> {
+    return this.request(id ? `/api/admin/auto/feeds/${id}` : '/api/admin/auto/feeds', {
+      method: id ? 'PUT' : 'POST',
+      body: JSON.stringify(feed)
+    });
+  }
+  async setAutoFeedActive(id: number, active: boolean): Promise<{ data: { active: boolean } }> {
+    return this.request(`/api/admin/auto/feeds/${id}/active`, { method: 'POST', body: JSON.stringify({ active }) });
+  }
+  async deleteAutoFeed(id: number): Promise<void> {
+    await this.request(`/api/admin/auto/feeds/${id}`, { method: 'DELETE' });
+  }
+  async retryAutoJob(id: number): Promise<{ data: { stage: string } }> {
+    return this.request(`/api/admin/auto/jobs/${id}/retry`, { method: 'POST' });
+  }
+
+  /** The arcade shop: what is on sale, what this member owns, their gold. */
+  async getShop(): Promise<{ data: { items: ShopItem[]; gold: number } }> {
+    return this.request('/api/games/shop');
+  }
+
+  /** Buy a shop item with gold. Answers the gold left and the themes now owned. */
+  async buyShopItem(code: string): Promise<{ data: { item: string; gold: number; ownedThemes: string[] } }> {
+    return this.request(`/api/games/shop/${encodeURIComponent(code)}/buy`, { method: 'POST' });
+  }
+
+  /** The member's companions, the whole Gen 1 catalogue, and the egg's price. */
+  async getCompanions(): Promise<{ data: CompanionCatalogue }> {
+    return this.request('/api/games/companions');
+  }
+
+  /** The companion on show, for the one that walks on the site; null when none. */
+  async getActiveCompanion(): Promise<{ data: Companion | null }> {
+    return this.request('/api/games/companions/active');
+  }
+
+  /** Buy a mystery egg and hatch it. */
+  async hatchEgg(): Promise<{ data: HatchResult }> {
+    return this.request('/api/games/companions/egg', { method: 'POST' });
+  }
+
+  /** Today's care: feed or pet, once a day each. 409 when already done today. */
+  async careCompanion(line: number, kind: 'feed' | 'pet'): Promise<{ data: Companion }> {
+    return this.request(`/api/games/companions/${line}/${kind}`, { method: 'POST' });
+  }
+
+  /** Evolve into one of the forms it is ready for. */
+  async evolveCompanion(line: number, to: number): Promise<{ data: Companion }> {
+    return this.request(`/api/games/companions/${line}/evolve`, { method: 'POST', body: JSON.stringify({ to }) });
+  }
+
+  /** Show any form it has reached. */
+  async showCompanionForm(line: number, form: number): Promise<{ data: Companion }> {
+    return this.request(`/api/games/companions/${line}/shown`, { method: 'POST', body: JSON.stringify({ form }) });
+  }
+
+  /** Choose the companion shown on the site. */
+  async setActiveCompanion(line: number): Promise<{ data: { line: number } }> {
+    return this.request(`/api/games/companions/${line}/active`, { method: 'POST' });
+  }
+
   /** Character-name autocomplete for the character round. */
   async searchGameCharacters(q: string): Promise<{ data: GameCharHit[] }> {
     return this.request(`/api/games/characters?q=${encodeURIComponent(q)}`);
+  }
+
+  /**
+   * A portrait that failed to load. The server checks it and, if the picture is
+   * really gone, finds the current one; answers with the portrait to show.
+   */
+  async repairCharacterImage(charId: number): Promise<{ data: { image: string } }> {
+    return this.request(`/api/games/characters/${charId}/image`, { method: 'POST' });
   }
 
   /** Submit a whole character round. One submission, no retries. */
@@ -2019,6 +2283,20 @@ class ApiClient {
     return this.request(`/api/games/puzzles/${puzzleId}/groups`, {
       method: 'POST',
       body: JSON.stringify({ animeIds })
+    });
+  }
+
+  /** The endless higher-or-lower run: the pair on screen and the day's total. */
+  async hiloRound(): Promise<{ data: GameHiloState }> {
+    return this.request('/api/games/hilo');
+  }
+
+  /** Answer the pair. The server knows which two it dealt, so only the
+   *  direction travels. */
+  async hiloGuess(higher: boolean): Promise<{ data: GameHiloResult }> {
+    return this.request('/api/games/hilo/guess', {
+      method: 'POST',
+      body: JSON.stringify({ higher })
     });
   }
 

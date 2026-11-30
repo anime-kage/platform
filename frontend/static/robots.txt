@@ -1,3 +1,6 @@
-# allow crawling everything by default
+# allow crawling everything by default; guests only see the front page and the
+# public series pages listed in the sitemap (staging is noindex via nginx)
 User-agent: *
 Disallow:
+
+Sitemap: https://anime-kage.ro/sitemap.xml

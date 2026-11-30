@@ -92,6 +92,15 @@ resolver 127.0.0.11 valid=10s ipv6=off;
 limit_req_zone $binary_remote_addr zone=perip:16m rate=3r/s;
 limit_req_status 429;
 
+# Static pictures get their own, looser budget. The Arcade's companion grid asks
+# for up to 377 sprites in one page load, plus emotes and art, which on its own
+# went past perip's burst of 120 and left a member with blank tiles (November
+# 2026). Counted here instead, a picture-heavy page no longer spends the
+# allowance pages and API calls need, and perip stays as strict as it was. The
+# long Cache-Control on the same locations lets Cloudflare and the browser
+# answer repeats themselves, so most of these never reach us at all.
+limit_req_zone $binary_remote_addr zone=perimg:16m rate=60r/s;
+
 # Addresses that ignored the limit long enough to be banned outright. Included
 # in http context so it covers every server block, staging included.
 include /etc/nginx/blocklist.conf;
@@ -145,6 +154,13 @@ server {
     ssl_prefer_server_ciphers off;
     ssl_session_cache   shared:SSL:10m;
     ssl_session_timeout 1h;
+
+    # Same as staging (see its block for the measurements): skip a silent,
+    # just-stopped container after one second instead of hanging for 60, and
+    # re-ask Docker for addresses every 2 seconds so a freed address that went
+    # to a new container is not used for long.
+    proxy_connect_timeout 1s;
+    resolver 127.0.0.11 valid=2s ipv6=off;
 
     # Applied at server level so it covers pages, assets and API alike. The
     # scanner spent 2576 of its requests on "/", which the API limiter never
@@ -274,6 +290,46 @@ server {
         return 301 $scheme://$host/grafana/;
     }
 
+    # The build's hashed files. During a blue-green swap (scripts/rollout.sh)
+    # two frontend copies serve side by side, each holding only its own
+    # build's files: a page from the new copy asks for new files, and the
+    # request can land on the old copy, which answers 404. The page then runs
+    # without its scripts: it shows, but login and staying logged in do not
+    # work until a hard refresh (October 2026). On a 404, try the other copy:
+    # between the two, every file of both builds exists.
+    location /_app/immutable/ {
+        set $frontend_upstream frontend:3000;
+        proxy_pass http://$frontend_upstream$request_uri;
+        proxy_next_upstream error timeout http_404;
+        proxy_next_upstream_tries 2;
+    }
+
+    # Static pictures: see perimg at the top.
+    location ~ ^/companions/[^/]+\.webp$ {
+        limit_req zone=perimg burst=1500 nodelay;
+        set $frontend_upstream frontend:3000;
+        proxy_pass http://$frontend_upstream$request_uri;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=604800, immutable" always;
+    }
+    # Images only: /arcade/ is also the page and its __data.json.
+    location ~ ^/arcade/.+\.(png|webp|jpe?g|gif|svg)$ {
+        limit_req zone=perimg burst=1500 nodelay;
+        set $frontend_upstream frontend:3000;
+        proxy_pass http://$frontend_upstream$request_uri;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=86400" always;
+    }
+    # Emote files are named by a fresh UUID on upload, so a name never changes
+    # content.
+    location ~ ^/uploads/emotes/[^/]+$ {
+        limit_req zone=perimg burst=1500 nodelay;
+        set $uploads_upstream backend:3000;
+        proxy_pass http://$uploads_upstream$request_uri;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=604800, immutable" always;
+    }
+
     location / {
         set $frontend_upstream frontend:3000;
         proxy_pass http://$frontend_upstream$request_uri;
@@ -317,8 +373,26 @@ server {
 
     server_tokens off;
 
+    # Give up on an app container that does not answer within a second and try
+    # the next copy. A container that has just been stopped does not refuse the
+    # connection, it goes silent, and nginx's default of 60 seconds turned every
+    # restart into a one-minute hang ending in a 504 for whoever hit it (measured
+    # on 26 Sep: 9 of them in one frontend restart). A local connection takes well
+    # under a millisecond, so one second is generous.
+    proxy_connect_timeout 1s;
+
+    # Ask Docker for staging's addresses every 2 seconds instead of the global 10.
+    # A removed container's address goes to the next container that starts, and
+    # for as long as nginx trusts its cached answer it can send requests there:
+    # page loads that reached the backend and came back 404 on 26 Sep. The
+    # lookup is local and takes microseconds, so asking more often costs nothing.
+    resolver 127.0.0.11 valid=2s ipv6=off;
+
     # Never let staging into a search index, whatever it happens to be serving.
     add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
+
+    # The same per-address limit as production, so what passes here passes there.
+    limit_req zone=perip burst=120 nodelay;
 
     # No HTTP basic auth. It was here and it was the wrong tool:
     #
@@ -388,6 +462,44 @@ server {
     }
 
     # No /grafana/ here on purpose: there is one Grafana and it belongs to prod.
+
+    # same reason as production's: a swap's two copies hold different builds
+    location /_app/immutable/ {
+        set $st_front frontend-staging:3000;
+        proxy_pass http://$st_front$request_uri;
+        proxy_next_upstream error timeout http_404;
+        proxy_next_upstream_tries 2;
+    }
+
+    # Static pictures: see perimg above. A location's own add_header drops the
+    # server's, so X-Robots-Tag is repeated in each.
+    location ~ ^/companions/[^/]+\.webp$ {
+        limit_req zone=perimg burst=1500 nodelay;
+        set $st_front frontend-staging:3000;
+        proxy_pass http://$st_front$request_uri;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=604800, immutable" always;
+        add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
+    }
+    # Images only: /arcade/ is also the page and its __data.json.
+    location ~ ^/arcade/.+\.(png|webp|jpe?g|gif|svg)$ {
+        limit_req zone=perimg burst=1500 nodelay;
+        set $st_front frontend-staging:3000;
+        proxy_pass http://$st_front$request_uri;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=86400" always;
+        add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
+    }
+    # Emote files are named by a fresh UUID on upload, so a name never changes
+    # content.
+    location ~ ^/uploads/emotes/[^/]+$ {
+        limit_req zone=perimg burst=1500 nodelay;
+        set $st_uploads backend-staging:3000;
+        proxy_pass http://$st_uploads$request_uri;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=604800, immutable" always;
+        add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
+    }
 
     location / {
         set $st_front frontend-staging:3000;

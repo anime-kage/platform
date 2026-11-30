@@ -37,14 +37,25 @@ func (h *Handler) episodeStream(w http.ResponseWriter, r *http.Request) {
 		if src.Provider == nil || src.ProviderRef == nil {
 			continue // the DB check constraint should make this impossible
 		}
+		if !h.resolveGuard.allow(*src.Provider, src.ID, time.Now()) {
+			continue // this host is down, or this file was dead lately (resolve_guard.go)
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		res, err := h.resolver.Resolve(ctx, *src.Provider, *src.ProviderRef)
 		cancel()
 		if err != nil {
+			// the viewer leaving is not the host failing: count nothing, but
+			// free a trial this lookup may have held
+			if r.Context().Err() == nil {
+				h.resolveGuard.report(*src.Provider, src.ID, false, time.Now())
+			} else {
+				h.resolveGuard.abandon(*src.Provider)
+			}
 			slog.Warn("resolve failed, trying next source",
 				"episodeId", id, "sourceId", src.ID, "provider", *src.Provider, "err", err)
 			continue
 		}
+		h.resolveGuard.report(*src.Provider, src.ID, true, time.Now())
 		// Our own .vtt tracks are deliberately NOT attached. Every source we
 		// publish is a burned copy -- the hardsub pipeline exists precisely
 		// because the hosts cannot carry soft subs -- so adding them here drew
@@ -66,4 +77,3 @@ func (h *Handler) episodeStream(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.Error(w, http.StatusNotFound, "No stream source for this episode")
 }
-

@@ -41,6 +41,21 @@ func (r *Repo) SavePlaybackPosition(ctx context.Context, userID, episodeID int, 
 	return err
 }
 
+// MaxSecondsOnPage caps an episode's visible time: a tab left open overnight
+// is not a night of watching.
+const MaxSecondsOnPage = 6 * 3600
+
+// AddEpisodeViewTime adds visible seconds to the member's view of an episode.
+// Nothing happens without a view row: the page records the view first, and a
+// report for an episode never opened is not worth a 404.
+func (r *Repo) AddEpisodeViewTime(ctx context.Context, userID, episodeID, seconds int) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE episode_views SET seconds_on_page = least(seconds_on_page + $3, $4)
+		WHERE user_id = $1 AND episode_id = $2`,
+		userID, episodeID, seconds, MaxSecondsOnPage)
+	return err
+}
+
 // RecordEpisodeView counts one member opening one episode, for the home
 // leaderboards. anime_id is read from the episode rather than trusted from the
 // caller, so a client cannot attribute a view to a title it likes better.
@@ -113,4 +128,22 @@ func (r *Repo) MarkEpisodeWatched(ctx context.Context, userID, episodeID int) (b
 		Status: status, Progress: &ref.EpisodeNumber,
 	})
 	return err == nil, err
+}
+
+// AddChapterViewTime adds visible seconds to the member's view of a chapter,
+// creating the view on the first report. Capped like episodes.
+func (r *Repo) AddChapterViewTime(ctx context.Context, userID, chapterID, seconds int) error {
+	tag, err := r.pool.Exec(ctx, `
+		INSERT INTO chapter_views (user_id, chapter_id, manga_id, seconds_on_page)
+		SELECT $1, c.id, c.manga_id, least($3::int, $4::int) FROM chapters c WHERE c.id = $2
+		ON CONFLICT (user_id, chapter_id)
+		DO UPDATE SET seconds_on_page = least(chapter_views.seconds_on_page + EXCLUDED.seconds_on_page, $4::int)`,
+		userID, chapterID, seconds, MaxSecondsOnPage)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

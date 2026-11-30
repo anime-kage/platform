@@ -29,14 +29,15 @@ import (
 // yields a plausible-looking colour that is not the one you asked for, which is
 // why these are named rather than inlined.
 const (
-	assFontName = "Noto Sans" // installed via font-noto; carries ș/ț with comma below
-	// ≈6.7% of frame height at PlayResY 1080.
-	//
-	// Was 62 (5.7%), picked by rendering candidates over mid-grey. Side by side
-	// against Crunchyroll on a real episode it was visibly the smaller of the
-	// two, so it went up. Still not bold: the weight comes from the outline
-	// below, and a bold face at this size reads chunky.
-	assFontSize = 72
+	// The site's own UI face at semibold, shipped in the image (backend-go/fonts,
+	// see the Dockerfile); carries ș/ț with comma below. History (October 2026):
+	// Noto Sans regular with a heavy outline read thin next to Crunchyroll and
+	// Netflix; Noto Sans Bold fixed the weight but looked heavy-handed. This
+	// keeps the weight in a cleaner face, the one the site's player always used.
+	assFontName = "Hanken Grotesk SemiBold"
+	assBold     = 0 // the weight is in the face itself; ASS: -1 is bold, 0 regular
+	// ≈6.5% of frame height at PlayResY 1080.
+	assFontSize = 70
 	assPrimary  = "&H00FFFFFF"
 	assOutline  = "&H00000000"
 	assBack     = "&H80000000" // 50% black, for the shadow
@@ -46,7 +47,7 @@ const (
 	// a bright scene. The ceiling is still real: much past this and the border
 	// starts filling in the counters of a, e and o.
 	assOutlineW = 3.0
-	assShadowW  = 1.6
+	assShadowW  = 2.2 // a touch more depth under the heavier glyphs
 	// ≈5% of frame height off the bottom. 40 sat close enough to the edge to
 	// collide with a player's control bar; this clears it and matches where the
 	// big streamers place the last line.
@@ -79,8 +80,8 @@ func WriteASS(events []Event) string {
 		"MarginV, Encoding\n")
 	// Alignment 2 = bottom-centre. Encoding 1 = default/Unicode.
 	fmt.Fprintf(&b,
-		"Style: Kage,%s,%d,%s,%s,%s,%s,0,0,0,0,100,100,0,0,1,%s,%s,2,60,60,%d,1\n\n",
-		assFontName, assFontSize, assPrimary, assPrimary, assOutline, assBack,
+		"Style: Kage,%s,%d,%s,%s,%s,%s,%d,0,0,0,100,100,0,0,1,%s,%s,2,60,60,%d,1\n\n",
+		assFontName, assFontSize, assPrimary, assPrimary, assOutline, assBack, assBold,
 		strconv.FormatFloat(assOutlineW, 'f', -1, 64),
 		strconv.FormatFloat(assShadowW, 'f', -1, 64),
 		assMarginV)
@@ -89,11 +90,13 @@ func WriteASS(events []Event) string {
 	b.WriteString("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
 	for _, e := range events {
 		txt := strings.TrimSpace(e.Text)
-		if txt == "" {
+		if txt == "" || IsDrawing(txt) {
 			continue
 		}
+		text := assEscape(txt)
+		text = assAlign(e.Align) + text // after escaping, so the tag itself stays a tag
 		fmt.Fprintf(&b, "Dialogue: 0,%s,%s,Kage,,0,0,0,,%s\n",
-			assClock(e.StartMs), assClock(e.EndMs), assEscape(txt))
+			assClock(e.StartMs), assClock(e.EndMs), text)
 	}
 	return b.String()
 }

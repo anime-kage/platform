@@ -48,7 +48,22 @@
 		<script>
 			try {
 				var t = localStorage.getItem('ak-theme');
-				if (t === 'light' || t === 'sakura')
+				// A seasonal theme is everyone's default during its season, unless they
+				// picked a theme themselves since it began. Same list as SEASONS in
+				// src/lib/stores/theme.ts: keep them in step.
+				var seasons = [
+					['halloween', 'halloween-2026', '2026-10-01T00:00:00+03:00', '2026-11-01T00:00:00+02:00'],
+					['christmas', 'christmas-2026', '2026-12-01T00:00:00+02:00', '2027-01-08T00:00:00+02:00']
+				];
+				var now = Date.now();
+				for (var i = 0; i < seasons.length; i++) {
+					var s = seasons[i];
+					if (now >= Date.parse(s[2]) && now < Date.parse(s[3])) {
+						if (localStorage.getItem('ak-theme-season') !== s[1]) t = s[0];
+						break;
+					}
+				}
+				if (t === 'light' || t === 'sakura' || t === 'halloween' || t === 'christmas')
 					document.documentElement.setAttribute('data-theme', t);
 			} catch (e) {}
 		</script>
@@ -57,7 +72,7 @@
 		<!-- Type system: Spectral (serif display), Hanken Grotesk (UI/body), IBM Plex Mono (meta/labels).
 		     TODO: self-host for production (perf + no FOUT). -->
 		<link
-			href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&family=Noto+Sans:wght@400&display=swap"
+			href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@400;500&display=swap"
 			rel="stylesheet"
 		/>
 		%sveltekit.head%

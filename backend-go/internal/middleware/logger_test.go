@@ -41,7 +41,7 @@ func TestRedactURLNeverLeaksTokenValue(t *testing.T) {
 		"/x?token=" + secret,
 		"/x?a=1&token=" + secret,
 		"/x?token=" + secret + "&b=2",
-		"/x?TOKEN=" + secret, // wrong case: not a param we inject, but check anyway
+		"/x?TOKEN=" + secret,     // wrong case: not a param we inject, but check anyway
 		"/x?%zz&token=" + secret, // unparseable query
 	} {
 		u, err := url.Parse(raw)

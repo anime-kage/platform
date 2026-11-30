@@ -70,6 +70,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--slug', required=True)
     ap.add_argument('--limit', type=int, default=0)
+    # A free account takes files up to 500 MB; a bigger one fails after the whole
+    # transfer, so it is left out of the listing instead of retried every run.
+    ap.add_argument('--max-mb', type=int, default=0, help='skip files bigger than this (0 = no limit)')
     ap.add_argument('--priority', type=int, default=10002)
     ap.add_argument('--pause', type=float, default=3.0)
     ap.add_argument('--jitter', type=float, default=2.0)
@@ -107,7 +110,8 @@ def main():
     print(f"  folder     : {folder}")
 
     done = state.setdefault('done', {})
-    listing = subprocess.run(['rclone', 'lsf', f'hetzner:anime/{a.slug}', '--include', '*.mp4'],
+    size_cap = ['--max-size', f'{a.max_mb}Mi'] if a.max_mb else []
+    listing = subprocess.run(['rclone', 'lsf', f'hetzner:anime/{a.slug}', '--include', '*.mp4', *size_cap],
                              capture_output=True, text=True)
     files = sorted(l.strip() for l in listing.stdout.splitlines() if l.strip())
     # Distinguish "the listing failed" from "the listing is empty". rclone

@@ -3,10 +3,11 @@
 package middleware
 
 import (
-	"log/slog"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -219,6 +220,33 @@ func RateLimit(perMinute int, burst int, trusted []netip.Prefix) func(http.Handl
 				return
 			}
 			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// SkipPrefix applies m only to requests whose path is not under one of
+// prefixes.
+//
+// It exists so static uploads can sit outside the global API ceiling. A chat
+// window opens ~100 emotes and avatars at once, all served from /uploads by
+// this process; counted against the same per-IP bucket as API calls they blew
+// the burst allowance in a single second and a member got 15 rejected emote
+// images. Measured on that request: 72 of the 108 requests in the minute were
+// /uploads, so lifting them out drops the same page load to 36.
+//
+// Exempting a path from one limiter is not the same as leaving it unlimited —
+// the caller is expected to give it its own, more generous bucket.
+func SkipPrefix(m func(http.Handler) http.Handler, prefixes ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		limited := m(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			for _, p := range prefixes {
+				if strings.HasPrefix(r.URL.Path, p) {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			limited.ServeHTTP(w, r)
 		})
 	}
 }

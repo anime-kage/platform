@@ -139,7 +139,7 @@ func (h *Handler) setChatRestriction(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Seconds < 0 || time.Duration(body.Seconds)*time.Second > chatMaxTimeout {
 		httpx.Error(w, http.StatusBadRequest,
-			"Timeout-ul poate fi de cel mult 14 zile — peste atât, folosește ban.")
+			"Timeout-ul poate fi de cel mult 14 zile. Peste atât, folosește ban.")
 		return
 	}
 	if body.Reason != nil {

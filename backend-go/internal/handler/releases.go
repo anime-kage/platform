@@ -64,7 +64,7 @@ func (h *Handler) verdictAllowed(w http.ResponseWriter, r *http.Request, rel *mo
 		if rel.AssignedVerifierName != nil {
 			name = *rel.AssignedVerifierName
 		}
-		httpx.Error(w, http.StatusForbidden, "Verificarea e rutată către "+name+" — cere-i unui coordonator să o reatribuie")
+		httpx.Error(w, http.StatusForbidden, "Verificarea e rutată către "+name+". Cere-i unui coordonator să o reatribuie")
 		return false
 	}
 	return true
@@ -193,7 +193,7 @@ func (h *Handler) releaseQuotaHandler(w http.ResponseWriter, r *http.Request) {
 // straight to review). At least one of sub/roSub is required.
 // Manga (medium=manga): mangaId OR proposedTitle, chapterNumber, pages
 // (finished RO page images) + optional enPages — always straight to review
-//.
+// .
 func (h *Handler) createRelease(w http.ResponseWriter, r *http.Request) {
 	// Before touching the body: rejecting after reading a 3 GB upload would
 	// waste the translator's entire transfer to tell them something we knew up
@@ -205,7 +205,7 @@ func (h *Handler) createRelease(w http.ResponseWriter, r *http.Request) {
 		if used, limit, _, ok := h.releaseQuota(r); !ok {
 			httpx.Error(w, http.StatusConflict, fmt.Sprintf(
 				"Ai %d din %d episoade neterminate. Așteaptă să fie verificat și publicat unul "+
-					"înainte de a urca altul — spațiul de lucru de pe server e limitat.", used, limit))
+					"înainte de a urca altul: spațiul de lucru de pe server e limitat.", used, limit))
 			return
 		}
 	}
@@ -299,7 +299,7 @@ func (h *Handler) createRelease(w http.ResponseWriter, r *http.Request) {
 			got = "(no extension)"
 		}
 		httpx.Error(w, http.StatusBadRequest, fmt.Sprintf(
-			"Fișierul trebuie să fie .mp4, .webm, .mkv sau .m4v — acesta este %s.", got))
+			"Fișierul trebuie să fie .mp4, .webm, .mkv sau .m4v, acesta este %s.", got))
 		return
 	}
 
@@ -380,7 +380,7 @@ func (h *Handler) createRelease(w http.ResponseWriter, r *http.Request) {
 		// Verified, not copied. The object stays in R2 for the life of the
 		// release, so staging no longer has to hold every in-flight episode.
 		if cerr := h.verifyR2Upload(r, r2Key, r2Size); cerr != nil {
-			failClient(http.StatusBadRequest, "Încărcarea video nu s-a finalizat — reia trimiterea fișierului.")
+			failClient(http.StatusBadRequest, "Încărcarea video nu s-a finalizat. Reia trimiterea fișierului.")
 			slog.Warn("verify R2 video", "release", rel.ID, "key", r2Key, "err", cerr)
 			return
 		}
@@ -743,6 +743,7 @@ func (h *Handler) appendReleaseEvent(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, "append event", err)
 		return
 	}
+	h.noteLine(r, rel.ID, lineChange{Reload: true}) // a new line: the others fetch them all
 	httpx.JSON(w, http.StatusCreated, map[string]any{"data": ev})
 }
 
@@ -764,15 +765,36 @@ func (h *Handler) updateReleaseEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		RoText *string `json:"roText"`
+		// Timing, both or neither: the editor's "start now" sends the new start
+		// with the end moved by the same amount.
+		StartMs *int `json:"startMs"`
+		EndMs   *int `json:"endMs"`
 	}
-	if err := httpx.Decode(r, &body); err != nil || body.RoText == nil {
-		httpx.Error(w, http.StatusBadRequest, "roText is required")
+	if err := httpx.Decode(r, &body); err != nil || (body.RoText == nil && body.StartMs == nil && body.EndMs == nil) {
+		httpx.Error(w, http.StatusBadRequest, "roText or startMs/endMs is required")
 		return
 	}
-	if err := h.repo.UpdateEventRO(r.Context(), rel.ID, idx, *body.RoText); err != nil {
-		notFoundOr(w, err, "Event not found", "update event")
+	if (body.StartMs == nil) != (body.EndMs == nil) {
+		httpx.Error(w, http.StatusBadRequest, "startMs and endMs go together")
 		return
 	}
+	if body.StartMs != nil {
+		if msg := checkTiming(*body.StartMs, *body.EndMs); msg != "" {
+			httpx.Error(w, http.StatusBadRequest, msg)
+			return
+		}
+		if err := h.repo.UpdateEventTiming(r.Context(), rel.ID, idx, *body.StartMs, *body.EndMs); err != nil {
+			notFoundOr(w, err, "Event not found", "update event timing")
+			return
+		}
+	}
+	if body.RoText != nil {
+		if err := h.repo.UpdateEventRO(r.Context(), rel.ID, idx, *body.RoText); err != nil {
+			notFoundOr(w, err, "Event not found", "update event")
+			return
+		}
+	}
+	h.noteLine(r, rel.ID, lineChange{Idx: idx, RoText: body.RoText, StartMs: body.StartMs, EndMs: body.EndMs})
 	httpx.JSON(w, http.StatusOK, map[string]string{"message": "Saved"})
 }
 
@@ -798,6 +820,7 @@ func (h *Handler) releaseVideo(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusNotFound, "Staging video no longer exists")
 		return
 	}
+	allowLongDownload(w)
 	http.ServeFile(w, r, filepath.Join(h.cfg.StagingDir, filepath.FromSlash(*rel.StagingPath)))
 }
 
@@ -848,7 +871,7 @@ func (h *Handler) releaseCues(ctx context.Context, releaseID int) ([]subs.Event,
 	}
 	cues := make([]subs.Event, 0, len(events))
 	for _, e := range events {
-		cues = append(cues, subs.Event{StartMs: e.StartMs, EndMs: e.EndMs, Text: e.RoText})
+		cues = append(cues, subs.Event{StartMs: e.StartMs, EndMs: e.EndMs, Text: e.RoText, Align: e.Align})
 	}
 	return cues, nil
 }
@@ -928,6 +951,7 @@ func (h *Handler) releaseDownloadMP4(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.mp4"`, downloadBase(rel)))
+	allowLongDownload(w)
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }
 
@@ -948,7 +972,7 @@ func (h *Handler) releaseDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	if !subs.HasFFmpeg() {
 		httpx.Error(w, http.StatusServiceUnavailable,
-			"Muxarea subtitrării nu e disponibilă (lipsește ffmpeg) — descarcă separat video-ul și subtitrarea .srt")
+			"Muxarea subtitrării nu e disponibilă (lipsește ffmpeg). Descarcă separat video-ul și subtitrarea .srt")
 		return
 	}
 	cues, err := h.releaseCues(r.Context(), rel.ID)
@@ -995,7 +1019,7 @@ func (h *Handler) releaseDraftVTT(w http.ResponseWriter, r *http.Request) {
 	}
 	cues := make([]subs.Event, len(events))
 	for i, e := range events {
-		cues[i] = subs.Event{Idx: e.Idx, StartMs: e.StartMs, EndMs: e.EndMs, Text: e.RoText}
+		cues[i] = subs.Event{Idx: e.Idx, StartMs: e.StartMs, EndMs: e.EndMs, Text: e.RoText, Align: e.Align}
 	}
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store") // it changes on every keystroke
@@ -1061,10 +1085,35 @@ func (h *Handler) approveRelease(w http.ResponseWriter, r *http.Request) {
 		notFoundOr(w, err, "Release is not in review", "approve release")
 		return
 	}
+	// An automatic release has no translator: whoever verified and approved
+	// it is credited with it.
+	if rel.UploaderID == 0 {
+		if err := h.repo.ClaimRelease(r.Context(), rel.ID, reviewer); err != nil {
+			slog.Error("credit automatic release", "release", rel.ID, "err", err)
+		}
+	}
 	link := fmt.Sprintf("/translate/%d", rel.ID)
+	// An automatic release goes on by itself from here (handler/auto.go); a
+	// translator's upload waits for a coordinator, as it always has.
+	if rel.Auto {
+		h.notify(r.Context(), rel.UploaderID, "release",
+			releaseLabel(rel)+" a fost aprobat. Se face hardsub-ul, se urcă pe Streamtape și se publică automat.", &reviewer, &link)
+		httpx.JSON(w, http.StatusOK, map[string]string{"message": "Aprobat. Se publică automat."})
+		return
+	}
 	h.notify(r.Context(), rel.UploaderID, "release",
-		releaseLabel(rel)+" a fost aprobat — urmează publicarea.", &reviewer, &link)
-	httpx.JSON(w, http.StatusOK, map[string]string{"message": "Aprobat — trimis la publicare"})
+		releaseLabel(rel)+" a fost aprobat, urmează publicarea.", &reviewer, &link)
+	httpx.JSON(w, http.StatusOK, map[string]string{"message": "Aprobat și trimis la publicare"})
+}
+
+// pubSource is one source a release is published with.
+type pubSource struct {
+	HostingURL  string  `json:"hostingUrl"`
+	Kind        string  `json:"kind"`
+	Provider    *string `json:"provider"`
+	ProviderRef *string `json:"providerRef"`
+	Quality     *string `json:"quality"`
+	Language    string  `json:"language"`
 }
 
 // POST /api/releases/{id}/publish  (coordinator/admin) — approved → published.
@@ -1098,14 +1147,6 @@ func (h *Handler) publishRelease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	type pubSource struct {
-		HostingURL  string  `json:"hostingUrl"`
-		Kind        string  `json:"kind"`
-		Provider    *string `json:"provider"`
-		ProviderRef *string `json:"providerRef"`
-		Quality     *string `json:"quality"`
-		Language    string  `json:"language"`
-	}
 	var body struct {
 		AnimeID       *int        `json:"animeId"`
 		EpisodeNumber *int        `json:"episodeNumber"`
@@ -1130,7 +1171,7 @@ func (h *Handler) publishRelease(w http.ResponseWriter, r *http.Request) {
 		if rel.ProposedTitle != nil {
 			title = " („" + *rel.ProposedTitle + "”)"
 		}
-		httpx.Error(w, http.StatusBadRequest, "Release-ul nu are încă o serie în catalog"+title+" — importă titlul din MAL și alege-l la publicare")
+		httpx.Error(w, http.StatusBadRequest, "Release-ul nu are încă o serie în catalog"+title+". Importă titlul din MAL și alege-l la publicare")
 		return
 	}
 	epNum := 0
@@ -1187,7 +1228,7 @@ func (h *Handler) publishRelease(w http.ResponseWriter, r *http.Request) {
 			}
 			if !strings.HasSuffix(ref, ".m3u8") && !strings.HasSuffix(ref, ".mp4") {
 				httpx.Error(w, http.StatusBadRequest,
-					"Sursa: 'direct' cere linkul fișierului video (.m3u8 sau .mp4), nu pagina gazdei — "+
+					"Sursa: 'direct' cere linkul fișierului video (.m3u8 sau .mp4), nu pagina gazdei. "+
 						"pentru o pagină alege extractorul potrivit (vtbe, filemoon, doodstream, luluvdo) sau kind='embed'")
 				return
 			}
@@ -1197,72 +1238,100 @@ func (h *Handler) publishRelease(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// pin the confirmed mapping on the release (clears any proposed title)
-	if rel.AnimeID == nil || *animeID != *rel.AnimeID ||
+	epID, err := h.publishEpisode(r.Context(), rel, *animeID, epNum, sources, middleware.UserFrom(r).UserID)
+	switch {
+	case errors.Is(err, errPublishNoAnime):
+		httpx.Error(w, http.StatusNotFound, "Anime not found")
+		return
+	case errors.Is(err, errPublishNotApproved):
+		httpx.Error(w, http.StatusNotFound, "Release is no longer approved")
+		return
+	case err != nil:
+		httpx.Internal(w, "publish release", err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{
+		"message":   "Publicat: subtitrarea RO e live pe episod",
+		"episodeId": epID,
+		"animeId":   *animeID,
+	})
+}
+
+var (
+	errPublishNoAnime     = errors.New("anime not found")
+	errPublishNotApproved = errors.New("release is no longer approved")
+)
+
+// publishEpisode does the publishing once the request is validated: pin the
+// series and episode on the release, find or create the episode, make the RO
+// track live, add the sources, mark it published, and tell the uploader and
+// the series' watchers. The publish button calls it, and so does the automatic
+// pipeline (auto.go), with sources already checked. Answers the episode id.
+// ownReleasePriority ranks the team's own published sources above everything
+// else on the episode. Sources are listed by priority, highest first; the bulk
+// importer puts other sites' links at about 10,000 (a million for VTBE, which
+// our own player can play), and these used to go in at 0, so a team episode
+// that also had imported links showed the imported ones first.
+const ownReleasePriority = 2_000_000
+
+func (h *Handler) publishEpisode(ctx context.Context, rel *model.Release, animeID, epNum int, sources []pubSource, publisher int) (int, error) {
+	if rel.AnimeID == nil || animeID != *rel.AnimeID ||
 		rel.EpisodeNumber == nil || epNum != *rel.EpisodeNumber {
-		if err := h.repo.SetReleaseTarget(r.Context(), rel.ID, *animeID, epNum); err != nil {
+		if err := h.repo.SetReleaseTarget(ctx, rel.ID, animeID, epNum); err != nil {
 			if repo.IsForeignKeyViolation(err) {
-				httpx.Error(w, http.StatusNotFound, "Anime not found")
-				return
+				return 0, errPublishNoAnime
 			}
-			httpx.Internal(w, "retarget release", err)
-			return
+			return 0, fmt.Errorf("retarget release: %w", err)
 		}
 	}
 
-	ep, err := h.repo.EpisodeByNumber(r.Context(), *animeID, epNum)
+	ep, err := h.repo.EpisodeByNumber(ctx, animeID, epNum)
 	if errors.Is(err, repo.ErrNotFound) {
 		title := fmt.Sprintf("Episodul %d", epNum)
-		ep, err = h.repo.CreateEpisode(r.Context(), *animeID, epNum, repo.EpisodeInput{Title: &title})
+		ep, err = h.repo.CreateEpisode(ctx, animeID, epNum, repo.EpisodeInput{Title: &title})
 		if errors.Is(err, repo.ErrExists) { // lost a race — someone made it first
-			ep, err = h.repo.EpisodeByNumber(r.Context(), *animeID, epNum)
+			ep, err = h.repo.EpisodeByNumber(ctx, animeID, epNum)
 		}
 	}
 	if err != nil {
-		httpx.Internal(w, "resolve episode", err)
-		return
+		return 0, fmt.Errorf("resolve episode: %w", err)
 	}
 
-	if err := h.publishSubtitle(r.Context(), rel, ep.ID); err != nil {
-		httpx.Internal(w, "publish subtitle", err)
-		return
+	if err := h.publishSubtitle(ctx, rel, ep.ID); err != nil {
+		return 0, fmt.Errorf("publish subtitle: %w", err)
 	}
 
 	for _, s := range sources {
 		in := repo.LinkInput{EpisodeID: &ep.ID, HostingURL: s.HostingURL,
 			Kind: s.Kind, Provider: s.Provider, ProviderRef: s.ProviderRef,
-			Quality: s.Quality, Language: s.Language}
-		if _, err := h.repo.AddContentLink(r.Context(), in); err != nil {
-			httpx.Internal(w, "add source", err)
-			return
+			Quality: s.Quality, Language: s.Language, Priority: ownReleasePriority}
+		if _, err := h.repo.AddContentLink(ctx, in); err != nil {
+			return 0, fmt.Errorf("add source: %w", err)
 		}
 	}
 
 	// the coordinator publishing it — recorded so the episode page can credit
 	// all three roles, not just translator and verifier
-	publisher := middleware.UserFrom(r).UserID
-	if err := h.repo.SetReleaseState(r.Context(), rel.ID, []string{"approved"}, "published", nil, nil, publisher); err != nil {
-		notFoundOr(w, err, "Release is no longer approved", "mark published")
-		return
+	if err := h.repo.SetReleaseState(ctx, rel.ID, []string{"approved"}, "published", nil, nil, publisher); err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			return 0, errPublishNotApproved
+		}
+		return 0, fmt.Errorf("mark published: %w", err)
 	}
-	link := fmt.Sprintf("/anime/%d/episode/%d", *animeID, epNum)
-	h.notify(r.Context(), rel.UploaderID, "release",
-		fmt.Sprintf("Traducerea ta pentru episodul %d e live — subtitrarea RO a fost publicată.", epNum),
+	link := fmt.Sprintf("/anime/%d/episode/%d", animeID, epNum)
+	h.notify(ctx, rel.UploaderID, "release",
+		fmt.Sprintf("Traducerea ta pentru episodul %d e live: subtitrarea RO a fost publicată.", epNum),
 		&publisher, &link)
 
 	// Tell the members tracking this series. The watchlist IS the subscription
 	// here: 'watching' or 'plan-to-watch' means "I want more of this", so there
 	// is no separate bell to find and nothing to opt into.
 	//
-	// This fires ONLY here, in the coordinator's publish action. Importing a
-	// catalog writes episodes and content_links directly and never reaches this
-	// handler, so no import — however large — can notify anyone.
-	h.notifyWatchers(r.Context(), *animeID, epNum, link, rel.UploaderID, publisher)
-	httpx.JSON(w, http.StatusOK, map[string]any{
-		"message":   "Publicat — subtitrarea RO e live pe episod",
-		"episodeId": ep.ID,
-		"animeId":   *animeID,
-	})
+	// This fires only from publishing, never from an import: importing a
+	// catalog writes episodes and content_links directly and never reaches
+	// here, so no import, however large, can notify anyone.
+	h.notifyWatchers(ctx, animeID, epNum, link, rel.UploaderID, publisher)
+	return ep.ID, nil
 }
 
 // publishSubtitle serializes the release's RO rows to a .vtt under uploads
@@ -1297,7 +1366,7 @@ func (h *Handler) writeTrack(
 		if strings.TrimSpace(text(e)) == "" {
 			continue // untranslated rows stay silent, same as the draft preview
 		}
-		cues = append(cues, subs.Event{Idx: len(cues), StartMs: e.StartMs, EndMs: e.EndMs, Text: text(e)})
+		cues = append(cues, subs.Event{Idx: len(cues), StartMs: e.StartMs, EndMs: e.EndMs, Text: text(e), Align: e.Align})
 	}
 	if len(cues) == 0 {
 		return nil
@@ -1315,7 +1384,7 @@ func (h *Handler) writeTrack(
 	source := fmt.Sprintf("release:%d", rel.ID)
 	if _, err := h.repo.UpsertPublishedSubtitle(ctx, repo.SubtitleInput{
 		EpisodeID: episodeID, Language: lang, Label: &label, Format: "vtt",
-		URL: "/uploads/subs/" + name, TranslatorID: &rel.UploaderID, SourceSub: &source,
+		URL: "/uploads/subs/" + name, TranslatorID: translatorOf(rel), SourceSub: &source,
 	}); err != nil {
 		return fmt.Errorf("upsert %s subtitle: %w", lang, err)
 	}
@@ -1329,11 +1398,16 @@ func (h *Handler) requestChanges(w http.ResponseWriter, r *http.Request) {
 	if rel == nil || !h.verdictAllowed(w, r, rel) {
 		return
 	}
+	if rel.UploaderID == 0 {
+		httpx.Error(w, http.StatusConflict,
+			"Episodul e tradus automat și nu are un traducător căruia să-i fie returnat. Corectează replicile direct și aprobă-l.")
+		return
+	}
 	var body struct {
 		Notes string `json:"notes"`
 	}
 	if err := httpx.Decode(r, &body); err != nil || strings.TrimSpace(body.Notes) == "" {
-		httpx.Error(w, http.StatusBadRequest, "notes are required — tell the translator what to fix")
+		httpx.Error(w, http.StatusBadRequest, "notes are required: tell the translator what to fix")
 		return
 	}
 	reviewer := middleware.UserFrom(r).UserID
@@ -1467,4 +1541,139 @@ func (h *Handler) PurgePublishedVideo(ctx context.Context) {
 		}
 		slog.Info("purged staging of published release", "id", rel.ID, "medium", rel.Medium)
 	}
+}
+
+// Limits on hand-edited timing. An episode is well under a day and nobody
+// shifts a line by more than ten minutes on purpose: past these it is a typo.
+const (
+	maxEventMs    = 24 * 60 * 60 * 1000
+	maxEventShift = 10 * 60 * 1000
+	maxBulkEvents = 5000
+)
+
+// checkTiming returns what is wrong with a start/end pair, or "".
+func checkTiming(startMs, endMs int) string {
+	switch {
+	case startMs < 0:
+		return "Începutul nu poate fi înainte de 0."
+	case endMs <= startMs:
+		return "Sfârșitul trebuie să fie după început."
+	case endMs > maxEventMs:
+		return "Timpul depășește lungimea unui episod."
+	}
+	return ""
+}
+
+// PATCH /api/releases/{id}/events: change several lines at once, the editor's
+// line panel. shiftMs moves each line in time (it keeps its duration);
+// endShiftMs moves only the end, so a line that leaves the screen too soon can
+// stay longer; align places the lines on screen (1-9, as {\anN}). position
+// ("top"/"bottom") is the older form of align and still accepted. Answers with
+// the stored timing of every line it touched.
+func (h *Handler) patchReleaseEvents(w http.ResponseWriter, r *http.Request) {
+	rel := h.loadRelease(w, r)
+	if rel == nil {
+		return
+	}
+	editable := rel.State == "draft" || rel.State == "changes_requested" ||
+		(rel.State == "in_review" && canReview(r))
+	if !editable {
+		httpx.Error(w, http.StatusConflict, "Release is not editable in state '"+rel.State+"'")
+		return
+	}
+	var body struct {
+		Indices    []int   `json:"indices"`
+		ShiftMs    int     `json:"shiftMs"`
+		EndShiftMs int     `json:"endShiftMs"`
+		Align      *int    `json:"align"`
+		Position   *string `json:"position"`
+	}
+	if err := httpx.Decode(r, &body); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "Invalid input data")
+		return
+	}
+	if len(body.Indices) == 0 || len(body.Indices) > maxBulkEvents {
+		httpx.Error(w, http.StatusBadRequest, "Alege între 1 și 5000 de replici.")
+		return
+	}
+	for _, d := range []int{body.ShiftMs, body.EndShiftMs} {
+		if d < -maxEventShift || d > maxEventShift {
+			httpx.Error(w, http.StatusBadRequest, "Decalajul poate fi de cel mult 10 minute.")
+			return
+		}
+	}
+	if body.Align == nil && body.Position != nil {
+		a := 2
+		switch *body.Position {
+		case "top":
+			a = 8
+		case "bottom":
+		default:
+			httpx.Error(w, http.StatusBadRequest, "Poziția poate fi doar sus sau jos.")
+			return
+		}
+		body.Align = &a
+	}
+	if body.Align != nil && (*body.Align < 1 || *body.Align > 9) {
+		httpx.Error(w, http.StatusBadRequest, "Poziția pe ecran trebuie să fie între 1 și 9.")
+		return
+	}
+	if body.ShiftMs == 0 && body.EndShiftMs == 0 && body.Align == nil {
+		httpx.Error(w, http.StatusBadRequest, "Nimic de schimbat.")
+		return
+	}
+	rows, err := h.repo.EditEvents(r.Context(), rel.ID, body.Indices, body.ShiftMs, body.EndShiftMs, body.Align)
+	if err != nil {
+		httpx.Internal(w, "edit events", err)
+		return
+	}
+	h.noteLine(r, rel.ID, lineChange{Reload: true}) // many lines moved at once
+	httpx.JSON(w, http.StatusOK, map[string]any{"data": rows})
+}
+
+// translatorOf is the release's translator for the subtitle credit, nil when
+// it has none (an automatic release is credited at approval, so a published
+// one always has one; this is the guard, not the rule).
+func translatorOf(rel *model.Release) *int {
+	if rel.UploaderID == 0 {
+		return nil
+	}
+	id := rel.UploaderID
+	return &id
+}
+
+// PUT /api/admin/releases/{id}/credits (admin): who is credited on a release.
+// Body {translatorId, verifierId, publisherId}; each is a user id or null to
+// remove that credit, and all three are written, so send the ones that stay.
+func (h *Handler) setReleaseCredits(w http.ResponseWriter, r *http.Request) {
+	id, ok := httpx.IntParam(chi.URLParam(r, "id"))
+	var body struct {
+		TranslatorID *int `json:"translatorId"`
+		VerifierID   *int `json:"verifierId"`
+		PublisherID  *int `json:"publisherId"`
+	}
+	if !ok || httpx.Decode(r, &body) != nil {
+		httpx.Error(w, http.StatusBadRequest, "Cerere invalidă")
+		return
+	}
+	var ids []int
+	for _, p := range []*int{body.TranslatorID, body.VerifierID, body.PublisherID} {
+		if p != nil {
+			ids = append(ids, *p)
+		}
+	}
+	if exist, err := h.repo.UsersExist(r.Context(), ids); err != nil {
+		httpx.Internal(w, "check credit users", err)
+		return
+	} else if !exist {
+		httpx.Error(w, http.StatusBadRequest, "Unul dintre utilizatorii aleși nu există.")
+		return
+	}
+	if err := h.repo.SetReleaseCredits(r.Context(), id, body.TranslatorID, body.VerifierID, body.PublisherID); err != nil {
+		notFoundOr(w, err, "Release-ul nu există.", "set release credits")
+		return
+	}
+	slog.Info("release credits edited", "release", id, "by", middleware.UserFrom(r).UserID,
+		"translator", body.TranslatorID, "verifier", body.VerifierID, "publisher", body.PublisherID)
+	httpx.JSON(w, http.StatusOK, map[string]string{"message": "Creditele au fost actualizate."})
 }

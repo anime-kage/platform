@@ -135,7 +135,7 @@ func (h *Handler) sendChatMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	if wait, ok := h.chatLimit.allow(u.UserID); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		httpx.Error(w, http.StatusTooManyRequests, "Prea multe mesaje — încetinește puțin.")
+		httpx.Error(w, http.StatusTooManyRequests, "Prea multe mesaje. Încetinește puțin.")
 		return
 	}
 
@@ -235,7 +235,10 @@ func (h *Handler) chatStream(w http.ResponseWriter, r *http.Request) {
 	// tell everyone the viewer count moved, this connection included
 	h.publishViewers()
 
-	fmt.Fprintf(w, ": connected\n\n")
+	// retry: reconnect after one second instead of the browser's default three.
+	// A deploy ends every stream on the old copy at once, and the sooner the
+	// viewers are back the less there is for them to catch up on.
+	fmt.Fprintf(w, "retry: 1000\n: connected\n\n")
 	flusher.Flush()
 
 	// Comment pings keep intermediaries from reaping an idle stream and let the
@@ -246,6 +249,9 @@ func (h *Handler) chatStream(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-h.streamsDone:
+			// shutting down: let the viewer reconnect to whichever copy is up
 			return
 		case frame, ok := <-ch:
 			if !ok {

@@ -122,7 +122,7 @@
 
   function addFav(item: Anime | Manga) {
     if (favs.length >= 5) {
-      toast.info('Maxim 5 favorite — scoate unul întâi.');
+      toast.info('Maxim 5 favorite. Scoate unul întâi.');
       return;
     }
     if (favs.some((f) => f.type === pickType && f.item.id === item.id)) return;
@@ -239,7 +239,7 @@
               role="option"
               aria-selected={dragIdx === i}
               tabindex="0"
-              aria-label={`${displayName(f.item)} — poziția ${i + 1} din ${favs.length}. Trage sau folosește săgețile pentru a reordona.`}
+              aria-label={`${displayName(f.item)}, poziția ${i + 1} din ${favs.length}. Trage sau folosește săgețile pentru a reordona.`}
               ondragstart={(e) => { dragIdx = i; e.dataTransfer?.setData('text/plain', String(i)); }}
               ondragover={(e) => { e.preventDefault(); overIdx = i; }}
               ondragleave={() => { if (overIdx === i) overIdx = null; }}

@@ -120,3 +120,65 @@ func TestBoardsMixTraitTypes(t *testing.T) {
 		}
 	}
 }
+
+// byIDOf indexes a pool the way the generator does.
+func byIDOf(pool []groupCandidate) map[int]groupCandidate {
+	m := make(map[int]groupCandidate, len(pool))
+	for _, c := range pool {
+		m[c.ID] = c
+	}
+	return m
+}
+
+// A title outside a group must not carry that group's trait. This is the whole
+// difficulty of the format: a three-title Mystery group with four more Mystery
+// titles scattered around cannot be reasoned out, only reached by elimination.
+func TestFairBoardsHaveNoDecoys(t *testing.T) {
+	pool := samplePool(200)
+	byID := byIDOf(pool)
+	rnd := rand.New(rand.NewSource(5))
+
+	for run := 0; run < 300; run++ {
+		sets, ok := buildGroupSets(pool, rnd)
+		if !ok || !boardIsFair(sets, byID) {
+			continue // the generator retries these; here we only check the accepted ones
+		}
+		for _, g := range sets {
+			mine := map[int]bool{}
+			for _, id := range g.AnimeIDs {
+				mine[id] = true
+			}
+			strays := 0
+			for _, other := range sets {
+				for _, id := range other.AnimeIDs {
+					if !mine[id] && hasTrait(byID[id], g.Kind, g.Value) {
+						strays++
+					}
+				}
+			}
+			if strays > maxDecoys {
+				t.Fatalf("run %d: group %q has %d strays, at most %d allowed",
+					run, g.Label, strays, maxDecoys)
+			}
+		}
+	}
+}
+
+// boardIsFair has to actually reject something, or it is a rubber stamp.
+func TestUnfairBoardsAreRejected(t *testing.T) {
+	y := 2000
+	pool := []groupCandidate{
+		{ID: 1, Genres: []string{"Mecha"}, Year: &y},
+		{ID: 2, Genres: []string{"Mecha"}, Year: &y},
+		{ID: 3, Genres: []string{"Mecha"}, Year: &y},
+		{ID: 4, Genres: []string{"Mecha"}, Year: &y}, // strays
+		{ID: 5, Genres: []string{"Mecha"}, Year: &y},
+	}
+	sets := []GroupSet{
+		{Label: "Gen: Mecha", Kind: "genre", Value: "Mecha", AnimeIDs: []int{1, 2, 3}},
+		{Label: "Anul 2000", Kind: "year", Value: "2000", AnimeIDs: []int{4, 5}},
+	}
+	if boardIsFair(sets, byIDOf(pool)) {
+		t.Error("two strays past the cap should be rejected")
+	}
+}

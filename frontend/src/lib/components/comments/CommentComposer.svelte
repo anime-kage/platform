@@ -170,8 +170,10 @@
 
   .form-footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
     margin-top: 8px;
   }
 
@@ -188,6 +190,7 @@
   }
 
   .actions {
+    margin-left: auto;
     display: flex;
     align-items: center;
     gap: 6px;

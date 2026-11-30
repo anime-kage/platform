@@ -3,10 +3,10 @@
 package config
 
 import (
-	"runtime"
 	"fmt"
 	"net/netip"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +24,12 @@ type Config struct {
 	// GiphyAPIKey enables the GIF picker. Empty = the feature is off and the
 	// endpoints answer 503, which the UI reads as "hide the button".
 	GiphyAPIKey string
+
+	// MALClientID enables MyAnimeList's official API as a metadata source.
+	// Empty = the source is skipped, which is only a loss while Jikan is
+	// degraded: Jikan is an unofficial scraper of MAL and caches per entry, so
+	// it can 504 on a series the official API returns instantly.
+	MALClientID string
 	// TrustedProxies lists the CIDRs whose X-Forwarded-For we believe. Empty
 	// (the default) means believe nobody and attribute every request to its
 	// RemoteAddr — correct for a directly exposed server, wrong behind Caddy,
@@ -34,6 +40,13 @@ type Config struct {
 	// point at — suffix match, so "filemoon.sx" covers subdomains. Empty means
 	// any public https host.
 	ContentHosts []string
+	// StreamtapeLogin and StreamtapeKey are the Streamtape API account the
+	// automatic pipeline uploads finished episodes to. Unset leaves the
+	// pipeline stopping at that step with an error saying so.
+	StreamtapeLogin string
+	StreamtapeKey   string
+	// AutoPipeline turns the automatic episode pipeline's worker on.
+	AutoPipeline bool
 	// AniskipBaseURL is the AniSkip API root — overridable so tests
 	// can stub it.
 	AniskipBaseURL string
@@ -97,6 +110,13 @@ type Config struct {
 	MailFrom     string
 	// PasswordResetTTL bounds how long a reset link works.
 	PasswordResetTTL time.Duration
+	// ShutdownTimeout is how long a stopping server lets requests in flight
+	// finish. Long on purpose: during a zero-downtime swap (scripts/rollout.sh)
+	// the new copy is already serving everyone, so the old one can take its
+	// time, and an upload cut off at 10 seconds was a failed upload for whoever
+	// was sending it. A plain restart is still bounded by Docker's own stop
+	// timeout, so this never lengthens an ordinary restart.
+	ShutdownTimeout time.Duration
 	// InviteOnly closes registration behind a Discord-minted code.
 	// Off by default on purpose: turning it on is a deliberate launch step, and
 	// a default-on flag would silently break dev signups and the test suite.
@@ -112,6 +132,7 @@ func Load() (*Config, error) {
 		JWTSecret:        os.Getenv("JWT_SECRET"),
 		UploadsDir:       envOr("UPLOADS_DIR", "./uploads"),
 		GiphyAPIKey:      envOr("GIPHY_API_KEY", ""),
+		MALClientID:      envOr("MAL_CLIENT_ID", ""),
 		AniskipBaseURL:   envOr("ANISKIP_BASE_URL", "https://api.aniskip.com"),
 		StagingDir:       envOr("STAGING_DIR", "./staging"),
 		AnthropicAPIKey:  os.Getenv("ANTHROPIC_API_KEY"),
@@ -230,6 +251,12 @@ func Load() (*Config, error) {
 	}
 	cfg.PasswordResetTTL = resetTTL
 
+	shutdown, err := parseExpiry(envOr("SHUTDOWN_TIMEOUT", "2m"))
+	if err != nil || shutdown <= 0 {
+		return nil, fmt.Errorf("invalid SHUTDOWN_TIMEOUT: must be a positive duration")
+	}
+	cfg.ShutdownTimeout = shutdown
+
 	cfg.InviteOnly = envOr("INVITE_ONLY", "false") == "true"
 
 	trusted, err := httpx.ParseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
@@ -237,6 +264,10 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
 	}
 	cfg.TrustedProxies = trusted
+
+	cfg.StreamtapeLogin = os.Getenv("STREAMTAPE_LOGIN")
+	cfg.StreamtapeKey = os.Getenv("STREAMTAPE_KEY")
+	cfg.AutoPipeline = os.Getenv("AUTO_PIPELINE") == "true"
 
 	if raw := os.Getenv("CONTENT_HOSTS"); raw != "" {
 		for _, h := range strings.Split(raw, ",") {
@@ -305,6 +336,10 @@ type BotConfig struct {
 	// somebody complains.
 	ModLogChannelID string
 
+	// ReleasesChannelID gets a card for every release the team publishes
+	// (cmd/discordbot/releases.go). Empty turns the announcements off.
+	ReleasesChannelID string
+
 	// UnlimitedIDs skip the daily and hunt cooldowns. Testing only.
 	UnlimitedIDs map[string]bool
 
@@ -349,6 +384,7 @@ func LoadBot() (*BotConfig, error) {
 		ProtectionChannelID: os.Getenv("DISCORD_PROTECTION_CHANNEL_ID"),
 		MutedRoleID:         os.Getenv("DISCORD_MUTED_ROLE_ID"),
 		ModLogChannelID:     os.Getenv("DISCORD_MOD_LOG_CHANNEL_ID"),
+		ReleasesChannelID:   os.Getenv("DISCORD_RELEASES_CHANNEL_ID"),
 	}
 	if cfg.DatabaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required")

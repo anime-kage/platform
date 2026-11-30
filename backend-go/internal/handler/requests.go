@@ -209,7 +209,7 @@ func (h *Handler) createRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.JSON(w, http.StatusOK, map[string]any{
 			"data": tr, "merged": true,
-			"message": "„" + title + "” era deja cerut — ți-am adăugat votul.",
+			"message": "„" + title + "” era deja cerut, ți-am adăugat votul.",
 		})
 		return
 	}

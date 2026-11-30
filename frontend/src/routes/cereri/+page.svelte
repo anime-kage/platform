@@ -151,7 +151,7 @@
         note: draftNote.trim() || undefined
       });
       if (res.merged) {
-        toast.info(res.message ?? 'Cererea există deja — ți-am adăugat votul.');
+        toast.info(res.message ?? 'Cererea există deja, ți-am adăugat votul.');
       } else {
         toast.success(`„${res.data.title}” a fost adăugat.`);
       }
@@ -290,7 +290,7 @@
           {submitting ? 'Se trimite…' : 'Trimite cererea'}
         </button>
       {:else}
-        <p class="side-p">Caută seria pe MyAnimeList și alege exact sezonul — sau manga.</p>
+        <p class="side-p">Caută seria pe MyAnimeList și alege exact sezonul. Merge și pentru manga.</p>
         <div class="searchrow">
           <input
             bind:value={query}

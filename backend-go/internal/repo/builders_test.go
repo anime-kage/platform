@@ -30,12 +30,23 @@ func TestBuildTitleWhere(t *testing.T) {
 			wantArgs: []any{`\mfrieren`},
 		},
 		{
-			// the query goes into a regex, so metacharacters must be escaped
-			// or "(" becomes an invalid pattern and the query errors
-			name:     "regex metacharacters in the query are escaped",
+			// The query goes into a regex, so a stray "(" must never reach it
+			// as a literal or the pattern is invalid and the query errors.
+			// Punctuation is now split out as a separator instead of being
+			// escaped in place, which reaches the same safety by construction:
+			// a word can only hold letters and digits.
+			name:     "punctuation in the query becomes a separator, never a metacharacter",
 			f:        TitleFilters{Query: "re:zero (2016)"},
 			want:     ` WHERE (title ~* $1 OR title_english ~* $1 OR title_romanian ~* $1)`,
-			wantArgs: []any{`\mre:zero \(2016\)`},
+			wantArgs: []any{`\mre[^[:alnum:]]+zero[^[:alnum:]]+2016`},
+		},
+		{
+			// A query of pure punctuation has no word in it. Dropping the
+			// filter would return the whole catalogue from a search box.
+			name:     "a query with no word matches nothing",
+			f:        TitleFilters{Query: "---"},
+			want:     ` WHERE false`,
+			wantArgs: nil,
 		},
 		{
 			name:     "genres OR'd",
@@ -208,5 +219,31 @@ func TestCommentScopeWhere(t *testing.T) {
 				t.Errorf("args = %v, want %d of them", args, tt.wantArgs)
 			}
 		})
+	}
+}
+
+func TestTitleQueryPattern(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"un singur cuvant e neatins", "nana", `\mnana`},
+		{"cratimele devin separator liber", "girls-band-cry",
+			`\mgirls[^[:alnum:]]+band[^[:alnum:]]+cry`},
+		{"spatiile dau acelasi tipar", "girls band cry",
+			`\mgirls[^[:alnum:]]+band[^[:alnum:]]+cry`},
+		{"doua puncte la fel", "re:zero", `\mre[^[:alnum:]]+zero`},
+		{"separatori la capete se ignora", "-girls-cry-",
+			`\mgirls[^[:alnum:]]+cry`},
+		// Nothing reaches QuoteMeta with a metacharacter in it any more: a word
+		// is letters and digits by construction, so "+" is a separator here.
+		{"metacaracterele devin separator", "d+d", `\md[^[:alnum:]]+d`},
+		{"diacriticele stau in cuvant", "café", `\mcafé`},
+		{"doar punctuatie nu are ce cauta", "---", ""},
+		{"gol", "", ""},
+	}
+	for _, c := range cases {
+		if got := titleQueryPattern(c.in); got != c.want {
+			t.Errorf("%s: titleQueryPattern(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
 	}
 }

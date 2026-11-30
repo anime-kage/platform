@@ -31,6 +31,40 @@ type TitleFilters struct {
 
 var letterRe = regexp.MustCompile(`^[a-zA-Z]$`)
 
+// queryGap splits a search string on runs of anything that is not a letter or
+// a digit. Unicode classes rather than [a-z0-9] so Romanian diacritics stay
+// inside a word instead of splitting it.
+var queryGap = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+
+// titleQueryPattern renders a search string as a Postgres regex.
+//
+// Two rules. Matching is anchored at a word start, because a plain %q% made
+// short queries useless: "nana" matched "Osa(nana)jimi", a substring but not a
+// word anyone was searching for. `\m` is Postgres's start-of-word anchor, so
+// "nana" finds Nana and Nanatsu but not Osananajimi.
+//
+// And separators are interchangeable: every gap in the query matches any run
+// of non-alphanumerics in the title, so "girls-band-cry" finds "Girls Band
+// Cry". Members paste slugs and release filenames at least as often as they
+// type titles, and before this those queries returned nothing at all. The
+// widening is deliberately confined to the gaps between words, so a
+// single-word query behaves exactly as it did; word order and the word-start
+// anchor still hold, and the bonus is that "re zero" now finds "Re:Zero".
+//
+// Returns "" when the query holds no letter or digit to search for.
+func titleQueryPattern(q string) string {
+	words := make([]string, 0, 4)
+	for _, w := range queryGap.Split(q, -1) {
+		if w != "" {
+			words = append(words, regexp.QuoteMeta(w))
+		}
+	}
+	if len(words) == 0 {
+		return ""
+	}
+	return `\m` + strings.Join(words, `[^[:alnum:]]+`)
+}
+
 // buildTitleWhere renders the filters into a WHERE clause for either table.
 func buildTitleWhere(f TitleFilters, args *[]any) string {
 	var conds []string
@@ -43,15 +77,16 @@ func buildTitleWhere(f TitleFilters, args *[]any) string {
 	n := func() int { return len(*args) } // last placeholder index
 
 	if f.Query != "" {
-		// Match at word starts, not anywhere in the string. A plain %q% made
-		// short queries useless: "nana" matched "Osa(nana)jimi", which is a
-		// substring but not a word anyone was searching for. `\m` is
-		// Postgres's start-of-word anchor, so "nana" finds Nana and Nanatsu
-		// but not Osananajimi, and "zero" still finds "Re:Zero" — punctuation
-		// counts as a boundary, which a naive "space before it" check misses.
-		*args = append(*args, `\m`+regexp.QuoteMeta(f.Query))
-		conds = append(conds, fmt.Sprintf(
-			`(title ~* $%d OR title_english ~* $%d OR title_romanian ~* $%d)`, n(), n(), n()))
+		if pat := titleQueryPattern(f.Query); pat == "" {
+			// The query was nothing but punctuation, so there is no word to
+			// look for. Matching everything would be worse than matching
+			// nothing on an endpoint whose whole job is to narrow.
+			conds = append(conds, "false")
+		} else {
+			*args = append(*args, pat)
+			conds = append(conds, fmt.Sprintf(
+				`(title ~* $%d OR title_english ~* $%d OR title_romanian ~* $%d)`, n(), n(), n()))
+		}
 	}
 	if len(f.Genres) > 0 {
 		var ors []string
@@ -410,12 +445,21 @@ func (r *Repo) SetAnimeSynopsisRo(ctx context.Context, id int, text string) erro
 }
 
 // UpdateAnimeFromJikan refreshes a row in place (titleRomanian is ours, kept).
+//
+// A field the source left empty keeps what the row already has. MAL's own API
+// has no trailer at all, and Jikan or MAL sometimes answer without the score,
+// episode count or broadcast slot, so a plain overwrite wiped values an earlier
+// sync had written.
 func (r *Repo) UpdateAnimeFromJikan(ctx context.Context, id int, d jikan.AnimeData) (*model.Anime, error) {
 	_, err := r.pool.Exec(ctx, `
-		UPDATE anime SET mal_id=$2, title=$3, title_english=$4, synopsis=$5,
-			genres=$6, studios=$7, status=$8, type=$9, episodes=$10, score=$11,
-			year=$12, season=$13, image_url=$14, trailer_url=$15,
-			broadcast_day=$16, broadcast_time=$17, updated_at=now()
+		UPDATE anime SET mal_id=$2, title=$3, title_english=COALESCE($4, title_english),
+			synopsis=COALESCE($5, synopsis),
+			genres=$6, studios=$7, status=$8, type=$9,
+			episodes=COALESCE($10, episodes), score=COALESCE($11, score),
+			year=COALESCE($12, year), season=COALESCE($13, season),
+			image_url=COALESCE($14, image_url), trailer_url=COALESCE($15, trailer_url),
+			broadcast_day=COALESCE($16, broadcast_day),
+			broadcast_time=COALESCE($17, broadcast_time), updated_at=now()
 		WHERE id=$1`,
 		id, d.MalID, d.Title, d.TitleEnglish, d.Synopsis, d.Genres, d.Studios,
 		d.Status, d.Type, d.Episodes, d.Score, d.Year, d.Season, d.ImageURL,
@@ -424,6 +468,16 @@ func (r *Repo) UpdateAnimeFromJikan(ctx context.Context, id int, d jikan.AnimeDa
 		return nil, err
 	}
 	return r.AnimeByID(ctx, id)
+}
+
+// UpdateAnimeStatusFromAniList is the nightly refresh's last resort when both
+// MAL and Jikan are unreachable: it moves only the status and fills an unknown
+// episode count, and leaves every text field as MAL wrote it.
+func (r *Repo) UpdateAnimeStatusFromAniList(ctx context.Context, id int, status string, episodes *int) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE anime SET status=$2, episodes=COALESCE(episodes, $3), updated_at=now()
+		WHERE id=$1`, id, status, episodes)
+	return err
 }
 
 // ── Manga ─────────────────────────────────────────────────────────────────────

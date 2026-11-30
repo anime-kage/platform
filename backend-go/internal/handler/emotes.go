@@ -122,7 +122,7 @@ func (h *Handler) createEmote(w http.ResponseWriter, r *http.Request) {
 	}
 	if aspect := ratio(cfg.Width, cfg.Height); aspect > emoteMaxAspect {
 		httpx.Error(w, http.StatusBadRequest,
-			"Imaginea e prea alungită — în chat ar apărea ca o dungă. Folosește ceva apropiat de pătrat.")
+			"Imaginea e prea alungită: în chat ar apărea ca o dungă. Folosește ceva apropiat de pătrat.")
 		return
 	}
 
